@@ -8,6 +8,7 @@ import { useTheme } from "./ThemeProvider";
 const NAV_LINKS = [
   { href: "/", label: "Hub" },
   { href: "/tools/image-convert", label: "Image" },
+  { href: "/tools/images-to-pdf", label: "Img→PDF" },
   { href: "/tools/pdf-tools", label: "PDF" },
   { href: "/tools/text-json", label: "JSON" },
 ];

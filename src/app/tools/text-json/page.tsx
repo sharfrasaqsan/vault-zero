@@ -33,6 +33,11 @@ type TextAction =
   | "csv-to-json"
   | "md-to-json";
 
+interface TextOutputMeta {
+  text: string;
+  ext: "json" | "csv" | "md";
+}
+
 const SAMPLE_JSON = `[
   { "name": "Elena", "city": "Zürich", "note": "Café" },
   { "name": "Kenji", "city": "Tokyo", "note": "こんにちは" }
@@ -40,18 +45,18 @@ const SAMPLE_JSON = `[
 
 export default function TextJsonPage() {
   const [input, setInput] = useState<string>("");
-  const [outputText, setOutputText] = useState<string>("");
-  const [outputExt, setOutputExt] = useState<"json" | "csv" | "md">("json");
-  const [outputHash, setOutputHash] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const {
+    output,
     purgedFilename,
-    setPurgedFilename,
-    dismissPurged,
+    setEphemeralOutput,
     clearOutput,
-  } = useEphemeralOutput();
+    downloadAndPurge,
+    dismissPurged,
+    setPurgedFilename,
+  } = useEphemeralOutput<TextOutputMeta>();
 
   const metrics = useMemo(() => computeTextMetrics(input), [input]);
 
@@ -92,33 +97,45 @@ export default function TextJsonPage() {
           break;
       }
 
-      setOutputText(result);
-      setOutputExt(ext);
-      const blob = new Blob([result], { type: "text/plain;charset=utf-8" });
+      const mime =
+        ext === "json"
+          ? "application/json;charset=utf-8"
+          : ext === "csv"
+            ? "text/csv;charset=utf-8"
+            : "text/markdown;charset=utf-8";
+
+      const blob = new Blob([result], { type: mime });
       const digest = await computeSha256(blob);
-      setOutputHash(digest);
+
+      setEphemeralOutput({
+        blob,
+        filename: `vaultzero-output.${ext}`,
+        sha256: digest,
+        meta: { text: result, ext },
+      });
+
       void reportAnonymousEvent({ tool: "text-json", outputFormat: ext });
     } catch (err) {
-      setOutputText("");
-      setOutputHash("");
+      clearOutput();
       setError(
-        err instanceof Error ? err.message : "Could not parse the provided input."
+        err instanceof Error
+          ? err.message
+          : "Could not parse the provided input."
       );
     }
   };
 
   const handleClearAll = () => {
     setInput("");
-    setOutputText("");
-    setOutputHash("");
     setError(null);
+    setCopied(false);
     clearOutput("");
   };
 
   const handleCopyOutput = async () => {
-    if (!outputText) return;
+    if (!output?.meta.text) return;
     try {
-      await navigator.clipboard.writeText(outputText);
+      await navigator.clipboard.writeText(output.meta.text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -127,32 +144,11 @@ export default function TextJsonPage() {
   };
 
   const handleDownloadAndPurge = () => {
-    if (!outputText) return;
-    const filename = `vaultzero-output.${outputExt}`;
-    const mime =
-      outputExt === "json"
-        ? "application/json;charset=utf-8"
-        : outputExt === "csv"
-          ? "text/csv;charset=utf-8"
-          : "text/markdown;charset=utf-8";
-
-    const blob = new Blob([outputText], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    window.setTimeout(() => {
-      URL.revokeObjectURL(url);
+    downloadAndPurge(() => {
       setInput("");
-      setOutputText("");
-      setOutputHash("");
       setError(null);
-      setPurgedFilename(filename);
-    }, 300);
+      setCopied(false);
+    });
   };
 
   return (
@@ -292,11 +288,12 @@ export default function TextJsonPage() {
       </div>
 
       {/* Output Area */}
-      {outputText && (
+      {output && (
         <div className="space-y-4 rounded-2xl border border-gold/35 bg-surface p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm font-semibold text-foreground">
-              Output (<span className="font-mono uppercase">{outputExt}</span>)
+              Output (
+              <span className="font-mono uppercase">{output.meta.ext}</span>)
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -328,15 +325,13 @@ export default function TextJsonPage() {
           </div>
 
           <pre className="max-h-96 overflow-auto rounded-xl border border-border-subtle bg-surface-elevated p-4 font-mono text-xs leading-relaxed text-foreground">
-            {outputText}
+            {output.meta.text}
           </pre>
 
-          {outputHash && (
-            <ChecksumPreview
-              label="Output SHA-256 checksum"
-              hash={outputHash}
-            />
-          )}
+          <ChecksumPreview
+            label="Output SHA-256 checksum"
+            hash={output.sha256}
+          />
         </div>
       )}
     </div>

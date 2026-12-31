@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Braces,
   Cpu,
+  FilePlus2,
   FileText,
   Fingerprint,
   Image as ImageIcon,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { EphemeralBadge } from "@/components/EphemeralBadge";
 import { MAX_FILE_SIZE_MB } from "@/lib/converters/constants";
+import { SEO_LANDING_PAGES } from "@/lib/seo/landingPages";
 
 const TOOL_CARDS = [
   {
@@ -24,6 +26,19 @@ const TOOL_CARDS = [
       "Magic-byte signature check",
       "Quality & target-KB compression",
       "Instant download & memory purge",
+    ],
+  },
+  {
+    href: "/tools/images-to-pdf",
+    title: "Images to PDF",
+    subtitle: "PNG · JPEG · WebP → PDF",
+    description:
+      "Combine multiple images into a single PDF with custom page size, orientation, and margins directly in browser memory.",
+    icon: FilePlus2,
+    highlights: [
+      "Reorder images before generating PDF",
+      "A4, Letter, or Fit-to-Image layouts",
+      "SHA-256 preview & instant memory purge",
     ],
   },
   {
@@ -63,7 +78,7 @@ const GUARANTEES = [
   {
     icon: Cpu,
     title: "Browser Memory Only",
-    body: "All image and PDF processing runs locally in RAM. Nothing is sent to Supabase Storage, a database, or a disk cache.",
+    body: "All image and PDF processing runs locally in RAM. Nothing is sent to cloud storage, a database, or a disk cache.",
   },
   {
     icon: Fingerprint,
@@ -111,7 +126,7 @@ export default function HomePage() {
       </section>
 
       {/* Tool Cards */}
-      <section className="grid gap-5 md:grid-cols-3" aria-label="Converter tools">
+      <section className="grid gap-5 md:grid-cols-2" aria-label="Converter tools">
         {TOOL_CARDS.map((tool) => {
           const Icon = tool.icon;
           return (
@@ -186,6 +201,24 @@ export default function HomePage() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Popular Workflows (Internal SEO Links) */}
+      <section className="space-y-4">
+        <h2 className="text-sm font-semibold text-foreground">
+          Popular Workflows
+        </h2>
+        <div className="flex flex-wrap gap-2">
+          {SEO_LANDING_PAGES.map((page) => (
+            <Link
+              key={page.slug}
+              href={`/${page.slug}`}
+              className="rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-xs font-medium text-muted transition-colors hover:border-gold/50 hover:text-gold"
+            >
+              {page.ctaLabel}
+            </Link>
+          ))}
         </div>
       </section>
     </div>

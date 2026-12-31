@@ -29,7 +29,13 @@ export function getOptionalSupabaseClient(): SupabaseClient | null {
 }
 
 export interface AnonymousTelemetryPayload {
-  tool: "image-convert" | "pdf-merge" | "pdf-split" | "pdf-rotate" | "text-json";
+  tool:
+    | "image-convert"
+    | "images-to-pdf"
+    | "pdf-merge"
+    | "pdf-split"
+    | "pdf-rotate"
+    | "text-json";
   outputFormat: string;
 }
 

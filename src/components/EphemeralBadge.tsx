@@ -36,7 +36,7 @@ export function EphemeralBadge({ compact = false }: EphemeralBadgeProps) {
           Your files are processed strictly inside browser memory (or streamed
           without disk persistence). They are{" "}
           <strong className="font-semibold">never uploaded</strong>, never
-          saved to Supabase Storage or any database, and require no login.
+          saved to cloud storage or any database, and require no login.
         </p>
       </div>
     </div>
