@@ -1,9 +1,8 @@
-import { NextResponse, connection } from "next/server";
+import { NextResponse } from "next/server";
 
-export async function GET() {
-  // Ensure fresh runtime evaluation under Next.js cacheComponents: true
-  await connection();
+export const dynamic = "force-dynamic";
 
+export function GET() {
   return NextResponse.json(
     {
       status: "ok",
