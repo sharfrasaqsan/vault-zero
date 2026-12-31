@@ -1,0 +1,886 @@
+"use client";
+
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { zipSync } from "fflate";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  Crop,
+  Download,
+  FileImage,
+  Link2,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { EphemeralBadge } from "@/components/EphemeralBadge";
+import { FileDropzone } from "@/components/FileDropzone";
+import { ChecksumPreview } from "@/components/ChecksumPreview";
+import { PurgedBanner } from "@/components/PurgedBanner";
+import {
+  ERROR_MESSAGES,
+  IMAGE_FORMAT_OPTIONS,
+  MAX_FILE_SIZE_MB,
+  type SupportedImageMime,
+} from "@/lib/converters/constants";
+import { validateImageFile } from "@/lib/converters/validation";
+import {
+  computeSha256,
+  formatBytes,
+  replaceFileExtension,
+} from "@/lib/converters/hash";
+import {
+  DEFAULT_MAX_DIMENSION,
+  convertImageInMemory,
+} from "@/lib/converters/imageConverter";
+import { reportAnonymousEvent } from "@/lib/supabase/client";
+import { useEphemeralOutput } from "@/hooks/useEphemeralOutput";
+
+type ConvertMode = "single" | "batch";
+
+interface ImageOutputMeta {
+  isBatch: boolean;
+  fileCount: number;
+  originalWidth?: number;
+  originalHeight?: number;
+  width?: number;
+  height?: number;
+  downscaled: boolean;
+  croppedToSquare: boolean;
+  appliedQuality: number;
+  targetMet: boolean;
+  downscaledCount?: number;
+}
+
+interface ImagePreset {
+  id: string;
+  label: string;
+  detail: string;
+  targetMime: SupportedImageMime;
+  quality: number;
+  targetSizeKB: string;
+  squareCrop: boolean;
+}
+
+interface RejectedBatchFile {
+  filename: string;
+  reason: string;
+}
+
+const IMAGE_PRESETS: ImagePreset[] = [
+  {
+    id: "portal-500kb",
+    label: "Portal ≤ 500KB (JPG)",
+    detail: "Auto-compress JPEG under 500 KB",
+    targetMime: "image/jpeg",
+    quality: 0.85,
+    targetSizeKB: "500",
+    squareCrop: false,
+  },
+  {
+    id: "web-crisp",
+    label: "Web Crisp (WebP 80%)",
+    detail: "Balanced WebP at 80% quality",
+    targetMime: "image/webp",
+    quality: 0.8,
+    targetSizeKB: "",
+    squareCrop: false,
+  },
+  {
+    id: "passport-id",
+    label: "Passport / ID Square",
+    detail: "1:1 center crop, JPEG ≤ 250 KB",
+    targetMime: "image/jpeg",
+    quality: 0.9,
+    targetSizeKB: "250",
+    squareCrop: true,
+  },
+];
+
+function parseFormatParam(raw: string | null): SupportedImageMime | null {
+  if (!raw) return null;
+  const normalized = raw.toLowerCase();
+  if (normalized === "jpg" || normalized === "jpeg") return "image/jpeg";
+  if (normalized === "webp") return "image/webp";
+  if (normalized === "png") return "image/png";
+  return null;
+}
+
+function resolveInitialSettings(searchParams: URLSearchParams) {
+  const presetParam = searchParams.get("preset");
+  const matchedPreset = IMAGE_PRESETS.find((p) => p.id === presetParam);
+  if (matchedPreset) {
+    return {
+      targetMime: matchedPreset.targetMime,
+      quality: matchedPreset.quality,
+      targetSizeKB: matchedPreset.targetSizeKB,
+      squareCrop: matchedPreset.squareCrop,
+      activePresetId: matchedPreset.id,
+    };
+  }
+
+  const formatParam = parseFormatParam(searchParams.get("format"));
+  const qualityParam = Number(searchParams.get("quality"));
+  const maxKbParam = Number(searchParams.get("maxKb"));
+  const squareParam = searchParams.get("square");
+
+  return {
+    targetMime: formatParam ?? ("image/webp" as SupportedImageMime),
+    quality:
+      Number.isFinite(qualityParam) && qualityParam >= 0.1 && qualityParam <= 1
+        ? qualityParam
+        : 0.85,
+    targetSizeKB:
+      Number.isFinite(maxKbParam) && maxKbParam > 0
+        ? String(Math.round(maxKbParam))
+        : "",
+    squareCrop: squareParam === "1" || squareParam === "true",
+    activePresetId: null as string | null,
+  };
+}
+
+function ImageConvertContent() {
+  const searchParams = useSearchParams();
+  const [initialSettings] = useState(() =>
+    resolveInitialSettings(searchParams)
+  );
+
+  const [mode, setMode] = useState<ConvertMode>("single");
+  const [sourceFiles, setSourceFiles] = useState<File[]>([]);
+  const [sourceMime, setSourceMime] = useState<string>("");
+  const [sourceHash, setSourceHash] = useState<string>("");
+  const [hashing, setHashing] = useState(false);
+
+  const [targetMime, setTargetMime] = useState<SupportedImageMime>(
+    initialSettings.targetMime
+  );
+  const [quality, setQuality] = useState<number>(initialSettings.quality);
+  const [targetSizeKB, setTargetSizeKB] = useState<string>(
+    initialSettings.targetSizeKB
+  );
+  const [squareCrop, setSquareCrop] = useState<boolean>(
+    initialSettings.squareCrop
+  );
+  const [activePresetId, setActivePresetId] = useState<string | null>(
+    initialSettings.activePresetId
+  );
+  const [presetLinkCopied, setPresetLinkCopied] = useState(false);
+
+  const [converting, setConverting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [rejectedFiles, setRejectedFiles] = useState<RejectedBatchFile[]>([]);
+
+  const {
+    output,
+    purgedFilename,
+    setEphemeralOutput,
+    clearOutput,
+    downloadAndPurge,
+    dismissPurged,
+    setPurgedFilename,
+  } = useEphemeralOutput<ImageOutputMeta>();
+
+  const clearMemory = () => {
+    clearOutput("");
+    setSourceFiles([]);
+    setSourceMime("");
+    setSourceHash("");
+    setError(null);
+    setRejectedFiles([]);
+  };
+
+  const switchMode = (nextMode: ConvertMode) => {
+    if (nextMode === mode) return;
+    clearOutput();
+    setMode(nextMode);
+    setSourceFiles([]);
+    setSourceMime("");
+    setSourceHash("");
+    setError(null);
+    setRejectedFiles([]);
+    setPurgedFilename(null);
+  };
+
+  const applyPreset = (preset: ImagePreset) => {
+    setActivePresetId(preset.id);
+    setTargetMime(preset.targetMime);
+    setQuality(preset.quality);
+    setTargetSizeKB(preset.targetSizeKB);
+    setSquareCrop(preset.squareCrop);
+  };
+
+  const selectedOption =
+    IMAGE_FORMAT_OPTIONS.find((opt) => opt.mime === targetMime) ??
+    IMAGE_FORMAT_OPTIONS[0];
+
+  const handleCopyPresetLink = async () => {
+    const params = new URLSearchParams();
+    if (activePresetId) {
+      params.set("preset", activePresetId);
+    } else {
+      params.set("format", selectedOption.ext);
+      if (selectedOption.supportsLossyQuality) {
+        params.set("quality", String(quality));
+        if (targetSizeKB) params.set("maxKb", targetSizeKB);
+      }
+      if (squareCrop) params.set("square", "1");
+    }
+
+    const shareUrl = `${window.location.origin}/tools/image-convert?${params.toString()}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setPresetLinkCopied(true);
+      window.setTimeout(() => setPresetLinkCopied(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const handleFilesSelected = async (files: File[]) => {
+    clearOutput();
+    setPurgedFilename(null);
+    setError(null);
+    setRejectedFiles([]);
+
+    if (mode === "single") {
+      const file = files[0];
+      if (!file) return;
+
+      const validation = await validateImageFile(file);
+      if (!validation.valid || !validation.detectedMime) {
+        setSourceFiles([]);
+        setSourceHash("");
+        setError(validation.error ?? ERROR_MESSAGES.magicBytesMismatch);
+        return;
+      }
+
+      setSourceFiles([file]);
+      setSourceMime(validation.detectedMime);
+      setHashing(true);
+      try {
+        const digest = await computeSha256(file);
+        setSourceHash(digest);
+      } catch {
+        setSourceHash("Unavailable in this browser context");
+      } finally {
+        setHashing(false);
+      }
+      return;
+    }
+
+    // Batch mode validation
+    const accepted: File[] = [];
+    const rejected: RejectedBatchFile[] = [];
+
+    for (const file of files) {
+      const validation = await validateImageFile(file);
+      if (!validation.valid) {
+        rejected.push({
+          filename: file.name,
+          reason: validation.error ?? ERROR_MESSAGES.magicBytesMismatch,
+        });
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    if (rejected.length > 0) {
+      setRejectedFiles(rejected);
+    }
+    if (accepted.length > 0) {
+      setSourceFiles((prev) => [...prev, ...accepted]);
+    }
+  };
+
+  const removeBatchFile = (index: number) => {
+    clearOutput();
+    setSourceFiles((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleConvert = async () => {
+    if (sourceFiles.length === 0) return;
+
+    clearOutput();
+    setError(null);
+    setConverting(true);
+
+    try {
+      const parsedTargetKB = Number(targetSizeKB);
+      const normalizedTargetKB =
+        Number.isFinite(parsedTargetKB) && parsedTargetKB > 0
+          ? parsedTargetKB
+          : null;
+
+      if (mode === "single") {
+        const sourceFile = sourceFiles[0];
+        const result = await convertImageInMemory(sourceFile, {
+          targetMime,
+          quality,
+          targetSizeKB: normalizedTargetKB,
+          maxDimension: DEFAULT_MAX_DIMENSION,
+          squareCrop,
+        });
+
+        const filename = replaceFileExtension(
+          sourceFile.name,
+          selectedOption.ext
+        );
+        const sha256 = await computeSha256(result.blob);
+
+        setEphemeralOutput({
+          blob: result.blob,
+          filename,
+          sha256,
+          meta: {
+            isBatch: false,
+            fileCount: 1,
+            originalWidth: result.originalWidth,
+            originalHeight: result.originalHeight,
+            width: result.width,
+            height: result.height,
+            downscaled: result.downscaled,
+            croppedToSquare: result.croppedToSquare,
+            appliedQuality: result.appliedQuality,
+            targetMet: result.targetMet,
+          },
+        });
+
+        void reportAnonymousEvent({
+          tool: "image-convert",
+          outputFormat: selectedOption.ext,
+        });
+        return;
+      }
+
+      // Batch mode -> in-memory ZIP using fflate
+      const zipEntries: Record<string, Uint8Array> = {};
+      const usedNames = new Map<string, number>();
+      let downscaledCount = 0;
+      let allTargetsMet = true;
+
+      for (const file of sourceFiles) {
+        const result = await convertImageInMemory(file, {
+          targetMime,
+          quality,
+          targetSizeKB: normalizedTargetKB,
+          maxDimension: DEFAULT_MAX_DIMENSION,
+          squareCrop,
+        });
+
+        if (result.downscaled) downscaledCount++;
+        if (!result.targetMet) allTargetsMet = false;
+
+        let outName = replaceFileExtension(file.name, selectedOption.ext);
+        const count = usedNames.get(outName) ?? 0;
+        usedNames.set(outName, count + 1);
+        if (count > 0) {
+          const dotIdx = outName.lastIndexOf(".");
+          outName =
+            dotIdx > 0
+              ? `${outName.slice(0, dotIdx)}-${count + 1}${outName.slice(dotIdx)}`
+              : `${outName}-${count + 1}`;
+        }
+
+        zipEntries[outName] = new Uint8Array(await result.blob.arrayBuffer());
+      }
+
+      const zipped = zipSync(zipEntries, { level: 0 });
+      const zipBuffer = zipped.buffer.slice(
+        zipped.byteOffset,
+        zipped.byteOffset + zipped.byteLength
+      ) as ArrayBuffer;
+      const zipBlob = new Blob([zipBuffer], { type: "application/zip" });
+      const sha256 = await computeSha256(zipBlob);
+
+      setEphemeralOutput({
+        blob: zipBlob,
+        filename: `vaultzero-images-${selectedOption.ext}.zip`,
+        sha256,
+        meta: {
+          isBatch: true,
+          fileCount: sourceFiles.length,
+          downscaled: downscaledCount > 0,
+          downscaledCount,
+          croppedToSquare: squareCrop,
+          appliedQuality: quality,
+          targetMet: allTargetsMet,
+        },
+      });
+
+      void reportAnonymousEvent({
+        tool: "image-convert",
+        outputFormat: `zip:${selectedOption.ext}`,
+      });
+    } catch {
+      setError(ERROR_MESSAGES.decodeError);
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const handleDownload = () => {
+    downloadAndPurge(() => {
+      setSourceFiles([]);
+      setSourceMime("");
+      setSourceHash("");
+      setError(null);
+      setRejectedFiles([]);
+    });
+  };
+
+  const singleFile = mode === "single" ? sourceFiles[0] : null;
+  const savingsPct =
+    singleFile && output && !output.meta.isBatch
+      ? Math.round(((singleFile.size - output.blob.size) / singleFile.size) * 100)
+      : 0;
+
+  return (
+    <div className="space-y-8">
+      <div className="space-y-3">
+        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+          Image Converter &amp; Compressor
+        </h1>
+        <p className="text-sm text-muted">
+          Convert between PNG, JPEG, and WebP with optional quality, target-KB
+          compression, 1:1 center crop, and batch ZIP export via HTML5 Canvas.
+          Max {MAX_FILE_SIZE_MB} MB per file · Auto-capped at{" "}
+          {DEFAULT_MAX_DIMENSION}px edge to protect mobile RAM.
+        </p>
+      </div>
+
+      <EphemeralBadge />
+
+      {/* Mode Switch */}
+      <div className="inline-flex flex-wrap rounded-xl border border-border-subtle bg-surface p-1">
+        <button
+          type="button"
+          onClick={() => switchMode("single")}
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+            mode === "single"
+              ? "bg-gold-soft text-gold"
+              : "text-muted hover:text-foreground"
+          }`}
+        >
+          <FileImage className="h-4 w-4" />
+          Single File
+        </button>
+        <button
+          type="button"
+          onClick={() => switchMode("batch")}
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+            mode === "batch"
+              ? "bg-gold-soft text-gold"
+              : "text-muted hover:text-foreground"
+          }`}
+        >
+          <Archive className="h-4 w-4" />
+          Batch → ZIP
+        </button>
+      </div>
+
+      {purgedFilename !== null && (
+        <PurgedBanner
+          filename={purgedFilename || undefined}
+          onDismiss={dismissPurged}
+        />
+      )}
+
+      {sourceFiles.length === 0 ? (
+        <FileDropzone
+          accept="image/png,image/jpeg,image/webp"
+          multiple={mode === "batch"}
+          title={
+            mode === "batch"
+              ? "Drop multiple images to convert into a ZIP"
+              : "Drop an image here or click to select"
+          }
+          subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per file · Validated via magic bytes`}
+          error={error}
+          onFilesSelected={handleFilesSelected}
+        />
+      ) : (
+        <div className="space-y-6 rounded-2xl border border-border-subtle bg-surface p-6">
+          {/* Source Summary */}
+          <div className="flex flex-col justify-between gap-4 border-b border-border-subtle pb-5 sm:flex-row sm:items-center">
+            {mode === "single" && singleFile ? (
+              <div className="min-w-0 space-y-1">
+                <p className="truncate text-sm font-semibold text-foreground">
+                  {singleFile.name}
+                </p>
+                <p className="font-mono text-xs text-muted">
+                  {sourceMime.toUpperCase()} · {formatBytes(singleFile.size)}
+                </p>
+              </div>
+            ) : (
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-semibold text-foreground">
+                  {sourceFiles.length} image{sourceFiles.length === 1 ? "" : "s"}{" "}
+                  queued for ZIP conversion
+                </p>
+                <p className="font-mono text-xs text-muted">
+                  Total input:{" "}
+                  {formatBytes(
+                    sourceFiles.reduce((sum, f) => sum + f.size, 0)
+                  )}
+                </p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={clearMemory}
+              className="inline-flex cursor-pointer items-center gap-1.5 self-start rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger sm:self-auto"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear from memory
+            </button>
+          </div>
+
+          {mode === "single" && (
+            <ChecksumPreview
+              label="Source SHA-256 checksum (before conversion)"
+              hash={sourceHash}
+              loading={hashing}
+            />
+          )}
+
+          {mode === "batch" && (
+            <div className="space-y-3">
+              <ul className="max-h-48 space-y-1.5 overflow-auto pr-1">
+                {sourceFiles.map((file, idx) => (
+                  <li
+                    key={`${file.name}-${idx}`}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 text-xs"
+                  >
+                    <span className="truncate font-medium text-foreground">
+                      {file.name}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="font-mono text-muted">
+                        {formatBytes(file.size)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeBatchFile(idx)}
+                        aria-label={`Remove ${file.name}`}
+                        className="cursor-pointer rounded p-1 text-muted hover:bg-surface hover:text-danger"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <FileDropzone
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                title="Add more images to this batch"
+                subtitle="Valid images append to the queue above"
+                error={error}
+                onFilesSelected={handleFilesSelected}
+              />
+            </div>
+          )}
+
+          {/* Rejected Batch Files */}
+          {rejectedFiles.length > 0 && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-xl border border-danger/35 bg-danger-soft p-4"
+            >
+              <p className="flex items-center gap-2 text-sm font-semibold text-danger">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {rejectedFiles.length} file
+                {rejectedFiles.length === 1 ? "" : "s"} rejected
+              </p>
+              <ul className="space-y-1.5 text-xs">
+                {rejectedFiles.map((item, idx) => (
+                  <li
+                    key={`${item.filename}-${idx}`}
+                    className="rounded-lg border border-danger/20 bg-surface/60 p-2"
+                  >
+                    <p className="font-mono font-medium text-foreground">
+                      {item.filename}
+                    </p>
+                    <p className="text-danger">{item.reason}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Quick Presets + Shareable Link */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
+                <Sparkles className="h-3.5 w-3.5 text-gold" />
+                Target-constraint presets
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyPresetLink()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:border-gold/50 hover:text-gold"
+              >
+                {presetLinkCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-success" />
+                    Preset link copied
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-3.5 w-3.5" />
+                    Copy preset link
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-3">
+              {IMAGE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset)}
+                  className={`cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                    activePresetId === preset.id
+                      ? "border-gold bg-gold-soft"
+                      : "border-border-subtle bg-surface-elevated hover:border-gold/40"
+                  }`}
+                >
+                  <p
+                    className={`text-xs font-semibold ${
+                      activePresetId === preset.id
+                        ? "text-gold"
+                        : "text-foreground"
+                    }`}
+                  >
+                    {preset.label}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted">{preset.detail}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Manual Conversion Controls */}
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-muted">
+                Output format
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {IMAGE_FORMAT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.mime}
+                    type="button"
+                    onClick={() => {
+                      setActivePresetId(null);
+                      setTargetMime(opt.mime);
+                    }}
+                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                      targetMime === opt.mime
+                        ? "border-gold bg-gold-soft text-gold"
+                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="quality-range" className="font-medium text-muted">
+                  Quality
+                </label>
+                <span className="font-mono text-foreground">
+                  {selectedOption.supportsLossyQuality
+                    ? `${Math.round(quality * 100)}%`
+                    : "Lossless"}
+                </span>
+              </div>
+              <input
+                id="quality-range"
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={quality}
+                disabled={!selectedOption.supportsLossyQuality}
+                onChange={(e) => {
+                  setActivePresetId(null);
+                  setQuality(Number(e.target.value));
+                }}
+                className="w-full accent-[#D4AF37] disabled:opacity-40"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="target-kb"
+                className="block text-xs font-medium text-muted"
+              >
+                Target max size (KB)
+              </label>
+              <input
+                id="target-kb"
+                type="number"
+                min={10}
+                step={10}
+                placeholder="Optional, e.g. 500"
+                value={targetSizeKB}
+                disabled={!selectedOption.supportsLossyQuality}
+                onChange={(e) => {
+                  setActivePresetId(null);
+                  setTargetSizeKB(e.target.value);
+                }}
+                className="w-full rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/60 focus:border-gold focus:outline-none disabled:opacity-40"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-muted">
+                Passport / ID crop
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePresetId(null);
+                  setSquareCrop((prev) => !prev);
+                }}
+                className={`inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                  squareCrop
+                    ? "border-gold bg-gold-soft text-gold"
+                    : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
+                }`}
+              >
+                <Crop className="h-3.5 w-3.5" />
+                {squareCrop ? "1:1 Square Crop: ON" : "1:1 Square Crop: OFF"}
+              </button>
+            </div>
+          </div>
+
+          {error && mode === "single" && (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/35 bg-danger-soft p-3 text-sm"
+            >
+              <p className="font-medium text-danger">{error}</p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleConvert}
+              disabled={converting}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright disabled:opacity-60"
+            >
+              {converting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {mode === "batch"
+                    ? "Converting & zipping in memory..."
+                    : "Converting in memory..."}
+                </>
+              ) : mode === "batch" ? (
+                <>
+                  <Archive className="h-4 w-4" />
+                  Convert {sourceFiles.length} to {selectedOption.label} ZIP
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  Convert to {selectedOption.label}
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Output Result */}
+          {output && (
+            <div className="space-y-4 rounded-xl border border-gold/35 bg-surface-elevated p-5">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-foreground">
+                    Ready: <span className="font-mono">{output.filename}</span>
+                  </p>
+                  {output.meta.isBatch ? (
+                    <p className="font-mono text-xs text-muted">
+                      {output.meta.fileCount} images bundled via fflate ·{" "}
+                      {formatBytes(output.blob.size)}
+                    </p>
+                  ) : (
+                    <p className="font-mono text-xs text-muted">
+                      {output.meta.width}×{output.meta.height}px ·{" "}
+                      {formatBytes(output.blob.size)}{" "}
+                      {savingsPct > 0
+                        ? `(${savingsPct}% smaller)`
+                        : savingsPct < 0
+                          ? `(${Math.abs(savingsPct)}% larger)`
+                          : "(same size)"}
+                      {selectedOption.supportsLossyQuality
+                        ? ` · q=${Math.round(output.meta.appliedQuality * 100)}%`
+                        : ""}
+                    </p>
+                  )}
+                  {!output.meta.isBatch && output.meta.croppedToSquare && (
+                    <p className="text-xs text-muted">
+                      Center-cropped to 1:1 from {output.meta.originalWidth}×
+                      {output.meta.originalHeight}px.
+                    </p>
+                  )}
+                  {output.meta.downscaled && (
+                    <p className="text-xs text-gold">
+                      {output.meta.isBatch
+                        ? `${output.meta.downscaledCount} image(s) safely downscaled within ${DEFAULT_MAX_DIMENSION}px max edge.`
+                        : `Safely downscaled to fit within ${DEFAULT_MAX_DIMENSION}px max edge to prevent browser/mobile memory crashes.`}
+                    </p>
+                  )}
+                  {targetSizeKB && !output.meta.targetMet && (
+                    <p className="text-xs text-gold">
+                      One or more outputs could not reach ≤ {targetSizeKB} KB at
+                      minimum quality without further resizing.
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright"
+                >
+                  <Download className="h-4 w-4" />
+                  Download &amp; Purge Memory
+                </button>
+              </div>
+
+              <ChecksumPreview
+                label="Output SHA-256 checksum"
+                hash={output.sha256}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ImageConvertPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-10 text-sm text-muted">
+          Loading image converter...
+        </div>
+      }
+    >
+      <ImageConvertContent />
+    </Suspense>
+  );
+}
