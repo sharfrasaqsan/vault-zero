@@ -4,8 +4,40 @@ let cachedClient: SupabaseClient | null = null;
 
 /**
  * Optional Supabase client initialized ONLY when public env vars are provided.
- * Strictly reserved for anonymous telemetry / rate-limit stubs.
+ * Strictly reserved for anonymous aggregate conversion counters.
  * Zero auth gating, zero file storage, zero database persistence of user files.
+ *
+ * Optional SQL migration reference (run only if you want aggregate counters):
+ *
+ *   create table if not exists public.conversion_counters (
+ *     tool text not null,
+ *     output_format text not null,
+ *     count bigint not null default 0,
+ *     updated_at timestamptz not null default now(),
+ *     primary key (tool, output_format)
+ *   );
+ *
+ *   alter table public.conversion_counters enable row level security;
+ *
+ *   create or replace function public.increment_conversion_counter(
+ *     p_tool text,
+ *     p_format text
+ *   ) returns void
+ *   language plpgsql
+ *   security definer
+ *   set search_path = public
+ *   as $$
+ *   begin
+ *     insert into public.conversion_counters (tool, output_format, count, updated_at)
+ *     values (p_tool, p_format, 1, now())
+ *     on conflict (tool, output_format)
+ *     do update set
+ *       count = conversion_counters.count + 1,
+ *       updated_at = now();
+ *   end;
+ *   $$;
+ *
+ *   grant execute on function public.increment_conversion_counter(text, text) to anon;
  */
 export function getOptionalSupabaseClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -32,6 +64,7 @@ export interface AnonymousTelemetryPayload {
   tool:
     | "image-convert"
     | "images-to-pdf"
+    | "pdf-to-images"
     | "pdf-merge"
     | "pdf-split"
     | "pdf-rotate"
@@ -40,8 +73,8 @@ export interface AnonymousTelemetryPayload {
 }
 
 /**
- * No-op telemetry stub. Never sends filenames, checksums, IP addresses, or file bytes.
- * If you later attach a rate-limit RPC or anonymous counter table, invoke it here.
+ * Opt-in anonymous counter RPC. Never sends filenames, checksums, IPs, or bytes.
+ * Safely swallows all errors so offline or unconfigured deploys never fail.
  */
 export async function reportAnonymousEvent(
   payload: AnonymousTelemetryPayload
@@ -51,6 +84,12 @@ export async function reportAnonymousEvent(
     return;
   }
 
-  // Intentionally a no-op stub for MVP to guarantee zero unexpected network writes.
-  void payload;
+  await Promise.resolve(
+    client.rpc("increment_conversion_counter", {
+      p_tool: payload.tool,
+      p_format: payload.outputFormat,
+    })
+  ).catch(() => {
+    // Intentionally silent: telemetry must never interrupt conversions
+  });
 }

@@ -78,6 +78,34 @@ export const SEO_LANDING_PAGES: SeoLandingPage[] = [
     ],
   },
   {
+    slug: "pdf-to-jpg-in-browser",
+    title: "Convert PDF to JPG / PNG in Browser (No Upload) — VaultZero",
+    description:
+      "Render PDF pages to JPG, PNG, or WebP images locally in browser memory using pdfjs-dist. Download a single page or ZIP with zero cloud uploads.",
+    badge: "PDF to Image",
+    h1: "Convert PDF pages to JPG or PNG in your browser.",
+    lead: "Turn invoices, slides, and scanned PDFs into crisp images right on your device. Powered by a self-hosted pdfjs-dist worker so nothing ever leaves your tab.",
+    toolHref: "/tools/pdf-to-images",
+    ctaLabel: "Open PDF to Images",
+    highlights: [
+      "Export as PNG, JPEG, or WebP at 1×, 1.5×, or 2× scale",
+      "Optional page range selection (up to 25 pages per run)",
+      "Single image download or in-memory ZIP via fflate",
+    ],
+    faqs: [
+      {
+        question: "Are my PDF pages uploaded to be converted to images?",
+        answer:
+          "No. Rendering runs locally on HTML5 Canvas via a self-hosted pdfjs-dist worker inside your browser.",
+      },
+      {
+        question: "Can I convert only specific pages?",
+        answer:
+          "Yes. Enter a range such as 1-3, 5 to render only those pages into a ZIP or single image.",
+      },
+    ],
+  },
+  {
     slug: "merge-pdf-in-browser",
     title: "Merge PDF in Browser (Private, No Upload) — VaultZero",
     description:

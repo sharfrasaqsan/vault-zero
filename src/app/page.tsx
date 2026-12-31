@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Braces,
   Cpu,
+  FileOutput,
   FilePlus2,
   FileText,
   Fingerprint,
@@ -39,6 +40,19 @@ const TOOL_CARDS = [
       "Reorder images before generating PDF",
       "A4, Letter, or Fit-to-Image layouts",
       "SHA-256 preview & instant memory purge",
+    ],
+  },
+  {
+    href: "/tools/pdf-to-images",
+    title: "PDF to Images",
+    subtitle: "PDF → PNG · JPEG · WebP",
+    description:
+      "Render PDF pages to crisp images in browser memory using pdfjs-dist. Download a single page or a multi-page ZIP.",
+    icon: FileOutput,
+    highlights: [
+      "1×, 1.5×, and 2× render scale options",
+      "Custom page range & 25-page safety cap",
+      "Self-hosted worker & instant memory purge",
     ],
   },
   {

@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     // Cloudflare / OpenNext build artifacts:
     ".open-next/**",
     ".wrangler/**",
+    // Vendored pdf.js worker:
+    "public/pdf.worker.min.mjs",
   ]),
 ]);
 

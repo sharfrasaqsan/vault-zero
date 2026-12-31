@@ -16,6 +16,9 @@ export function Footer() {
           <Link href="/tools/images-to-pdf" className="hover:text-foreground">
             Images to PDF
           </Link>
+          <Link href="/tools/pdf-to-images" className="hover:text-foreground">
+            PDF to Images
+          </Link>
           <Link href="/tools/pdf-tools" className="hover:text-foreground">
             PDF Tools
           </Link>
