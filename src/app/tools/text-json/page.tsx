@@ -206,7 +206,28 @@ export default function TextJsonPage() {
           id="text-json-input"
           rows={7}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            if (error) setError(null);
+          }}
+          onPaste={(e) => {
+            const pastedText = e.clipboardData.getData("text");
+            const hasImage = Array.from(e.clipboardData.items).some(
+              (item) => item.kind === "file" && item.type.startsWith("image/")
+            );
+            if (hasImage && !pastedText.trim()) {
+              e.preventDefault();
+              setError(
+                "Clipboard contains an image — paste JSON, CSV, Markdown, or text instead."
+              );
+              return;
+            }
+            if (!pastedText.trim()) {
+              setError("Clipboard is empty — copy some text and try again.");
+              return;
+            }
+            setError(null);
+          }}
           placeholder="Paste JSON, CSV rows, Markdown table, or plain text..."
           className="w-full rounded-xl border border-border-subtle bg-surface-elevated p-3.5 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
         />

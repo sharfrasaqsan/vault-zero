@@ -7,7 +7,9 @@ import {
   ArrowUp,
   Combine,
   Download,
+  ListOrdered,
   Loader2,
+  RotateCcw,
   RotateCw,
   Scissors,
   Trash2,
@@ -28,6 +30,7 @@ import {
   EncryptedPdfError,
   inspectPdfInMemory,
   mergePdfsInMemory,
+  organizePdfPagesInMemory,
   parsePageRange,
   rotateAllPdfPagesInMemory,
   splitPdfInMemory,
@@ -35,7 +38,7 @@ import {
 import { reportAnonymousEvent } from "@/lib/supabase/client";
 import { useEphemeralOutput } from "@/hooks/useEphemeralOutput";
 
-type PdfMode = "merge" | "split" | "rotate";
+type PdfMode = "merge" | "split" | "rotate" | "organize";
 
 interface LoadedPdf {
   id: string;
@@ -60,6 +63,7 @@ export default function PdfToolsPage() {
   const [loadedPdfs, setLoadedPdfs] = useState<LoadedPdf[]>([]);
   const [pageRange, setPageRange] = useState<string>("1");
   const [rotationAngle, setRotationAngle] = useState<90 | 180 | 270>(90);
+  const [organizeOrder, setOrganizeOrder] = useState<number[]>([]);
   const [loading, setLoading] = useState(false);
   const [showStage, setShowStage] = useState(false);
   const [conversionReady, setConversionReady] = useState(false);
@@ -83,6 +87,7 @@ export default function PdfToolsPage() {
     setError(null);
     setRejectedFiles([]);
     setPageRange("1");
+    setOrganizeOrder([]);
     clearOutput("");
   };
 
@@ -91,6 +96,7 @@ export default function PdfToolsPage() {
     clearOutput();
     setMode(nextMode);
     setLoadedPdfs([]);
+    setOrganizeOrder([]);
     setShowStage(false);
     setConversionReady(false);
     setError(null);
@@ -154,6 +160,9 @@ export default function PdfToolsPage() {
           setLoadedPdfs((prev) => [...prev, ...accepted]);
         } else {
           setLoadedPdfs([accepted[0]]);
+          setOrganizeOrder(
+            Array.from({ length: accepted[0].pageCount }, (_, i) => i)
+          );
           setPageRange(
             accepted[0].pageCount > 1
               ? `1-${Math.min(2, accepted[0].pageCount)}`
@@ -180,6 +189,26 @@ export default function PdfToolsPage() {
   const removeItem = (id: string) => {
     clearOutput();
     setLoadedPdfs((prev) => prev.filter((item) => item.id !== id));
+    if (mode === "organize") {
+      setOrganizeOrder([]);
+    }
+  };
+
+  const moveOrganizePage = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= organizeOrder.length) return;
+    clearOutput();
+    setOrganizeOrder((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
+  const deleteOrganizePage = (index: number) => {
+    clearOutput();
+    setOrganizeOrder((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleStageComplete = useCallback(() => {
@@ -244,6 +273,43 @@ export default function PdfToolsPage() {
         });
         setConversionReady(true);
         void reportAnonymousEvent({ tool: "pdf-rotate", outputFormat: "pdf" });
+      } catch (err) {
+        setShowStage(false);
+        setConversionReady(false);
+        setError(
+          err instanceof EncryptedPdfError
+            ? ERROR_MESSAGES.pdfEncrypted
+            : ERROR_MESSAGES.pdfInvalid
+        );
+      }
+      return;
+    }
+
+    if (mode === "organize") {
+      if (organizeOrder.length === 0) {
+        setError("Keep at least 1 page before exporting the organized PDF.");
+        return;
+      }
+
+      setConversionReady(false);
+      setShowStage(true);
+      try {
+        const blob = await organizePdfPagesInMemory(single.file, organizeOrder);
+        const sha256 = await computeSha256(blob);
+        const base = single.file.name.replace(/\.pdf$/i, "");
+        setEphemeralOutput({
+          blob,
+          filename: `${base}-organized.pdf`,
+          sha256,
+          meta: {
+            summary: `${organizeOrder.length} page${organizeOrder.length === 1 ? "" : "s"} saved`,
+          },
+        });
+        setConversionReady(true);
+        void reportAnonymousEvent({
+          tool: "pdf-organize",
+          outputFormat: "pdf",
+        });
       } catch (err) {
         setShowStage(false);
         setConversionReady(false);
@@ -355,6 +421,18 @@ export default function PdfToolsPage() {
         >
           <RotateCw className="h-3.5 w-3.5" />
           Rotate Pages
+        </button>
+        <button
+          type="button"
+          onClick={() => switchMode("organize")}
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-medium transition-colors ${
+            mode === "organize"
+              ? "bg-accent-soft text-accent"
+              : "text-muted hover:text-foreground"
+          }`}
+        >
+          <ListOrdered className="h-3.5 w-3.5" />
+          Organize
         </button>
       </div>
 
@@ -539,6 +617,74 @@ export default function PdfToolsPage() {
             </div>
           )}
 
+          {mode === "organize" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-muted">
+                  Reorder or delete pages ({organizeOrder.length} of{" "}
+                  {loadedPdfs[0].pageCount} kept)
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearOutput();
+                    setOrganizeOrder(
+                      Array.from(
+                        { length: loadedPdfs[0].pageCount },
+                        (_, i) => i
+                      )
+                    );
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border-subtle px-2.5 py-1 text-xs text-muted transition-colors hover:border-accent/50 hover:text-accent"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset order
+                </button>
+              </div>
+
+              <ul className="max-h-64 space-y-1.5 overflow-auto pr-1">
+                {organizeOrder.map((origIdx, pos) => (
+                  <li
+                    key={`${origIdx}-${pos}`}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 text-xs"
+                  >
+                    <span className="font-medium text-foreground">
+                      Page {origIdx + 1}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => moveOrganizePage(pos, -1)}
+                        disabled={pos === 0}
+                        aria-label={`Move page ${origIdx + 1} up`}
+                        className="cursor-pointer rounded p-1 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveOrganizePage(pos, 1)}
+                        disabled={pos === organizeOrder.length - 1}
+                        aria-label={`Move page ${origIdx + 1} down`}
+                        className="cursor-pointer rounded p-1 text-muted hover:bg-surface hover:text-foreground disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteOrganizePage(pos)}
+                        aria-label={`Delete page ${origIdx + 1}`}
+                        className="cursor-pointer rounded p-1 text-muted hover:bg-surface hover:text-danger"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => void handleProcess()}
@@ -555,10 +701,15 @@ export default function PdfToolsPage() {
                 <Scissors className="h-4 w-4" />
                 Extract Pages
               </>
-            ) : (
+            ) : mode === "rotate" ? (
               <>
                 <RotateCw className="h-4 w-4" />
                 Rotate All {rotationAngle}°
+              </>
+            ) : (
+              <>
+                <ListOrdered className="h-4 w-4" />
+                Save Organized PDF
               </>
             )}
           </button>

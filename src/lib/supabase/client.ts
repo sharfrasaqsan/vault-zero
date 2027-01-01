@@ -68,6 +68,7 @@ export interface AnonymousTelemetryPayload {
     | "pdf-merge"
     | "pdf-split"
     | "pdf-rotate"
+    | "pdf-organize"
     | "text-json"
     | "qr-tools";
   outputFormat: string;

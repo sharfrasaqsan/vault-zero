@@ -171,6 +171,7 @@ function ImageConvertContent() {
   const [squareCrop, setSquareCrop] = useState<boolean>(
     initialSettings.squareCrop
   );
+  const [watermarkText, setWatermarkText] = useState<string>("");
   const [activePresetId, setActivePresetId] = useState<string | null>(
     initialSettings.activePresetId
   );
@@ -214,6 +215,7 @@ function ImageConvertContent() {
     setSourceHash("");
     setTargetSizeKB("");
     setSquareCrop(false);
+    setWatermarkText("");
     setActivePresetId(null);
     setShowStage(false);
     setConversionReady(false);
@@ -232,6 +234,7 @@ function ImageConvertContent() {
     setSourceHash("");
     setTargetSizeKB("");
     setSquareCrop(false);
+    setWatermarkText("");
     setActivePresetId(null);
     setShowStage(false);
     setConversionReady(false);
@@ -275,7 +278,7 @@ function ImageConvertContent() {
     }
   };
 
-  const handleFilesSelected = async (files: File[]) => {
+  const handleFilesSelected = useCallback(async (files: File[]) => {
     clearOutput();
     setPurgedFilename(null);
     setShowStage(false);
@@ -331,7 +334,35 @@ function ImageConvertContent() {
 
     if (rejected.length > 0) setRejectedFiles(rejected);
     if (accepted.length > 0) setSourceFiles((prev) => [...prev, ...accepted]);
-  };
+  }, [clearOutput, mode, revokePreview, setPurgedFilename]);
+
+  // Support Ctrl+V image paste when no file is queued yet
+  useEffect(() => {
+    if (sourceFiles.length > 0) return;
+
+    const handlePaste = (event: ClipboardEvent) => {
+      const items = event.clipboardData?.items;
+      if (!items) return;
+
+      const pastedImages: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            pastedImages.push(file);
+          }
+        }
+      }
+
+      if (pastedImages.length > 0) {
+        event.preventDefault();
+        void handleFilesSelected(pastedImages);
+      }
+    };
+
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [sourceFiles.length, handleFilesSelected]);
 
   const removeBatchFile = (index: number) => {
     clearOutput();
@@ -365,6 +396,7 @@ function ImageConvertContent() {
           targetSizeKB: normalizedTargetKB,
           maxDimension: DEFAULT_MAX_DIMENSION,
           squareCrop,
+          watermarkText,
         });
 
         const filename = replaceFileExtension(
@@ -413,6 +445,7 @@ function ImageConvertContent() {
           targetSizeKB: normalizedTargetKB,
           maxDimension: DEFAULT_MAX_DIMENSION,
           squareCrop,
+          watermarkText,
         });
 
         if (result.downscaled) downscaledCount++;
@@ -554,18 +587,27 @@ function ImageConvertContent() {
       )}
 
       {sourceFiles.length === 0 ? (
-        <FileDropzone
-          accept="image/png,image/jpeg,image/webp"
-          multiple={mode === "batch"}
-          title={
-            mode === "batch"
-              ? "Drop multiple images to convert into a ZIP"
-              : "Drop an image here or click to select"
-          }
-          subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per file`}
-          error={error}
-          onFilesSelected={handleFilesSelected}
-        />
+        <div className="space-y-2">
+          <FileDropzone
+            accept="image/png,image/jpeg,image/webp"
+            multiple={mode === "batch"}
+            title={
+              mode === "batch"
+                ? "Drop multiple images to convert into a ZIP"
+                : "Drop an image here or click to select"
+            }
+            subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per file`}
+            error={error}
+            onFilesSelected={handleFilesSelected}
+          />
+          <p className="text-center text-xs text-muted">
+            Tip: You can also paste an image from your clipboard with{" "}
+            <kbd className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+              Ctrl+V
+            </kbd>
+            .
+          </p>
+        </div>
       ) : (
         <div className="space-y-5 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
           {/* Source Summary */}
@@ -933,6 +975,24 @@ function ImageConvertContent() {
                   {squareCrop ? "1:1 Crop: ON" : "1:1 Crop: OFF"}
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="watermark-text"
+                className="block text-xs font-medium text-muted"
+              >
+                Text stamp / watermark (optional)
+              </label>
+              <input
+                id="watermark-text"
+                type="text"
+                maxLength={48}
+                placeholder="e.g. DRAFT, COPY, SAMPLE"
+                value={watermarkText}
+                onChange={(e) => setWatermarkText(e.target.value)}
+                className="w-full max-w-xs rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+              />
             </div>
 
             {mode === "single" && sourceHash && (

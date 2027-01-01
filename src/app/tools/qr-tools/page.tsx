@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -146,7 +146,7 @@ export default function QrToolsPage() {
     });
   };
 
-  const handleDecodeFiles = async (files: File[]) => {
+  const handleDecodeFiles = useCallback(async (files: File[]) => {
     const file = files[0];
     if (!file) return;
 
@@ -189,7 +189,31 @@ export default function QrToolsPage() {
     } finally {
       setDecoding(false);
     }
-  };
+  }, [setPurgedFilename]);
+
+  // Support Ctrl+V image paste in decode mode when no image is loaded yet
+  useEffect(() => {
+    if (mode !== "decode" || sourceHash) return;
+
+    const handlePaste = (event: ClipboardEvent) => {
+      const items = event.clipboardData?.items;
+      if (!items) return;
+
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            event.preventDefault();
+            void handleDecodeFiles([file]);
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [mode, sourceHash, handleDecodeFiles]);
 
   const handleCopyDecoded = async () => {
     if (!decodedText) return;
@@ -394,13 +418,24 @@ export default function QrToolsPage() {
         </div>
       ) : (
         <div className="space-y-5">
-          <FileDropzone
-            accept="image/png,image/jpeg,image/webp"
-            title="Drop a QR code image here or click to select"
-            subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB`}
-            error={error}
-            onFilesSelected={handleDecodeFiles}
-          />
+          <div className="space-y-2">
+            <FileDropzone
+              accept="image/png,image/jpeg,image/webp"
+              title="Drop a QR code image here or click to select"
+              subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB`}
+              error={error}
+              onFilesSelected={handleDecodeFiles}
+            />
+            {!sourceHash && (
+              <p className="text-center text-xs text-muted">
+                Tip: You can also paste a QR image from your clipboard with{" "}
+                <kbd className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                  Ctrl+V
+                </kbd>
+                .
+              </p>
+            )}
+          </div>
 
           {decoding && (
             <div className="flex items-center gap-2 text-sm text-muted">

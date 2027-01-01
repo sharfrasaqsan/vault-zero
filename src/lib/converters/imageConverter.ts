@@ -8,6 +8,7 @@ export interface ImageConvertOptions {
   targetSizeKB?: number | null; // Optional target file size ceiling for lossy formats
   maxDimension?: number; // Guard against oversized canvases crashing mobile RAM
   squareCrop?: boolean; // Optional center-crop to 1:1 (Passport/ID style)
+  watermarkText?: string; // Optional light text stamp (e.g. DRAFT, COPY)
 }
 
 export interface ImageConvertResult {
@@ -115,6 +116,21 @@ export async function convertImageInMemory(
     }
 
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+
+    const stamp = options.watermarkText?.trim();
+    if (stamp) {
+      const fontSize = Math.max(14, Math.round(Math.min(width, height) * 0.045));
+      const pad = Math.round(fontSize * 0.8);
+      ctx.save();
+      ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+      ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.12));
+      ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+      ctx.fillText(stamp.slice(0, 48), width - pad, height - pad);
+      ctx.restore();
+    }
 
     const supportsQuality = options.targetMime !== "image/png";
     const appliedQuality = Math.min(1, Math.max(0.1, options.quality));

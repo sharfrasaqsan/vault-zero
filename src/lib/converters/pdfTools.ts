@@ -144,3 +144,26 @@ export async function rotateAllPdfPagesInMemory(
   const outputBytes = await doc.save();
   return pdfBytesToBlob(outputBytes);
 }
+
+/**
+ * Rebuilds a PDF using an explicit ordered list of 0-based page indices
+ * (supporting both reordering and deleting pages) strictly in browser memory.
+ */
+export async function organizePdfPagesInMemory(
+  file: File,
+  zeroBasedOrder: number[]
+): Promise<Blob> {
+  if (zeroBasedOrder.length === 0) {
+    throw new Error("PDF_NO_PAGES_SELECTED");
+  }
+
+  const sourceDoc = await loadPdfStrict(file);
+  const targetDoc = await PDFDocument.create();
+  const copiedPages = await targetDoc.copyPages(sourceDoc, zeroBasedOrder);
+  for (const page of copiedPages) {
+    targetDoc.addPage(page);
+  }
+
+  const outputBytes = await targetDoc.save();
+  return pdfBytesToBlob(outputBytes);
+}
