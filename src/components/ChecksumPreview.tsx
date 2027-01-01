@@ -31,14 +31,14 @@ export function ChecksumPreview({
     <div className="rounded-xl border border-border-subtle bg-surface-elevated p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
-          <Fingerprint className="h-3.5 w-3.5 text-gold" />
+          <Fingerprint className="h-3.5 w-3.5 text-accent" />
           {label}
         </span>
         {!loading && hash && (
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-xs text-muted transition-colors hover:bg-surface hover:text-gold"
+            className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-xs text-muted transition-colors hover:bg-surface hover:text-accent"
           >
             {copied ? (
               <>

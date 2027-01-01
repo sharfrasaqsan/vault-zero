@@ -1,19 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   Download,
   FilePlus2,
-  Loader2,
   Trash2,
 } from "lucide-react";
 import { EphemeralBadge } from "@/components/EphemeralBadge";
 import { FileDropzone } from "@/components/FileDropzone";
 import { ChecksumPreview } from "@/components/ChecksumPreview";
 import { PurgedBanner } from "@/components/PurgedBanner";
+import { CollapsibleSection } from "@/components/CollapsibleSection";
+import { ProcessingStage } from "@/components/ProcessingStage";
 import {
   ERROR_MESSAGES,
   MAX_FILE_SIZE_MB,
@@ -50,7 +51,8 @@ export default function ImagesToPdfPage() {
   const [pageSize, setPageSize] = useState<PdfPageSizeOption>("a4");
   const [orientation, setOrientation] = useState<PdfOrientationOption>("auto");
   const [margin, setMargin] = useState<PdfMarginOption>("small");
-  const [processing, setProcessing] = useState(false);
+  const [showStage, setShowStage] = useState(false);
+  const [conversionReady, setConversionReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const {
@@ -67,6 +69,8 @@ export default function ImagesToPdfPage() {
     clearOutput("");
     setQueuedImages([]);
     setRejectedFiles([]);
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
   };
 
@@ -74,6 +78,8 @@ export default function ImagesToPdfPage() {
     setError(null);
     setRejectedFiles([]);
     setPurgedFilename(null);
+    setShowStage(false);
+    setConversionReady(false);
     clearOutput();
 
     const accepted: QueuedImage[] = [];
@@ -96,13 +102,8 @@ export default function ImagesToPdfPage() {
       });
     }
 
-    if (rejected.length > 0) {
-      setRejectedFiles(rejected);
-    }
-
-    if (accepted.length > 0) {
-      setQueuedImages((prev) => [...prev, ...accepted]);
-    }
+    if (rejected.length > 0) setRejectedFiles(rejected);
+    if (accepted.length > 0) setQueuedImages((prev) => [...prev, ...accepted]);
   };
 
   const moveItem = (index: number, direction: -1 | 1) => {
@@ -122,21 +123,22 @@ export default function ImagesToPdfPage() {
     setQueuedImages((prev) => prev.filter((item) => item.id !== id));
   };
 
+  const handleStageComplete = useCallback(() => {
+    setShowStage(false);
+  }, []);
+
   const handleGenerate = async () => {
     if (queuedImages.length === 0) return;
 
     setError(null);
     clearOutput();
-    setProcessing(true);
+    setConversionReady(false);
+    setShowStage(true);
 
     try {
       const result = await imagesToPdfInMemory(
         queuedImages.map((item) => item.file),
-        {
-          pageSize,
-          orientation,
-          margin,
-        }
+        { pageSize, orientation, margin }
       );
 
       const sha256 = await computeSha256(result.blob);
@@ -144,19 +146,18 @@ export default function ImagesToPdfPage() {
         blob: result.blob,
         filename: "vaultzero-images.pdf",
         sha256,
-        meta: {
-          pageCount: result.pageCount,
-        },
+        meta: { pageCount: result.pageCount },
       });
+      setConversionReady(true);
 
       void reportAnonymousEvent({
         tool: "images-to-pdf",
         outputFormat: "pdf",
       });
     } catch {
+      setShowStage(false);
+      setConversionReady(false);
       setError(ERROR_MESSAGES.decodeError);
-    } finally {
-      setProcessing(false);
     }
   };
 
@@ -164,21 +165,20 @@ export default function ImagesToPdfPage() {
     downloadAndPurge(() => {
       setQueuedImages([]);
       setRejectedFiles([]);
+      setShowStage(false);
+      setConversionReady(false);
       setError(null);
     });
   };
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-3">
-        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-          Images to PDF Converter
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          Images to PDF
         </h1>
         <p className="text-sm text-muted">
-          Combine PNG, JPEG, and WebP images into a single PDF directly inside
-          browser memory using{" "}
-          <span className="font-mono text-foreground">pdf-lib</span>. Max{" "}
-          {MAX_FILE_SIZE_MB} MB per image.
+          Drop images, adjust order if needed, and create a single PDF locally.
         </p>
       </div>
 
@@ -194,8 +194,8 @@ export default function ImagesToPdfPage() {
       <FileDropzone
         accept="image/png,image/jpeg,image/webp"
         multiple
-        title="Drop images here or click to select (PNG, JPEG, WebP)"
-        subtitle={`Magic-byte verified · Max ${MAX_FILE_SIZE_MB} MB per image · WebP auto-converted in memory`}
+        title="Drop images here or click to select"
+        subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per image`}
         error={error}
         onFilesSelected={handleFilesSelected}
       />
@@ -203,23 +203,20 @@ export default function ImagesToPdfPage() {
       {rejectedFiles.length > 0 && (
         <div
           role="alert"
-          className="space-y-2 rounded-xl border border-danger/35 bg-danger-soft p-4"
+          className="space-y-2 rounded-xl border border-danger/35 bg-danger-soft p-3.5"
         >
-          <p className="flex items-center gap-2 text-sm font-semibold text-danger">
+          <p className="flex items-center gap-2 text-xs font-semibold text-danger">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             {rejectedFiles.length} file{rejectedFiles.length === 1 ? "" : "s"}{" "}
             rejected
           </p>
-          <ul className="space-y-1.5 text-xs">
+          <ul className="space-y-1 text-xs">
             {rejectedFiles.map((item, idx) => (
-              <li
-                key={`${item.filename}-${idx}`}
-                className="rounded-lg border border-danger/20 bg-surface/60 p-2"
-              >
-                <p className="font-mono font-medium text-foreground">
-                  {item.filename}
-                </p>
-                <p className="mt-0.5 text-danger">{item.reason}</p>
+              <li key={`${item.filename}-${idx}`}>
+                <span className="font-mono font-medium text-foreground">
+                  {item.filename}:
+                </span>{" "}
+                <span className="text-danger">{item.reason}</span>
               </li>
             ))}
           </ul>
@@ -227,15 +224,14 @@ export default function ImagesToPdfPage() {
       )}
 
       {queuedImages.length > 0 && (
-        <div className="space-y-6 rounded-2xl border border-border-subtle bg-surface p-6">
-          {/* Header & Clear */}
+        <div className="space-y-5 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
           <div className="flex items-center justify-between gap-2 border-b border-border-subtle pb-4">
             <div>
               <h2 className="text-sm font-semibold text-foreground">
-                Images queued ({queuedImages.length})
+                {queuedImages.length}{" "}
+                {queuedImages.length === 1 ? "image" : "images"} ready
               </h2>
               <p className="font-mono text-xs text-muted">
-                Total input:{" "}
                 {formatBytes(
                   queuedImages.reduce((sum, item) => sum + item.file.size, 0)
                 )}
@@ -251,12 +247,11 @@ export default function ImagesToPdfPage() {
             </button>
           </div>
 
-          {/* Reorderable Image List */}
-          <ul className="max-h-72 space-y-2 overflow-auto pr-1">
+          <ul className="max-h-64 space-y-2 overflow-auto pr-1">
             {queuedImages.map((item, idx) => (
               <li
                 key={item.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-elevated px-4 py-3"
+                className="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-elevated px-4 py-2.5"
               >
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-foreground">
@@ -299,138 +294,137 @@ export default function ImagesToPdfPage() {
             ))}
           </ul>
 
-          {/* PDF Layout Controls */}
-          <div className="grid gap-5 sm:grid-cols-3">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted">Page size</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: "a4", label: "A4" },
-                    { value: "letter", label: "Letter" },
-                    { value: "fit", label: "Fit" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setPageSize(opt.value)}
-                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
-                      pageSize === opt.value
-                        ? "border-gold bg-gold-soft text-gold"
-                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted">Orientation</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: "auto", label: "Auto" },
-                    { value: "portrait", label: "Portrait" },
-                    { value: "landscape", label: "Landscape" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    disabled={pageSize === "fit"}
-                    onClick={() => setOrientation(opt.value)}
-                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
-                      orientation === opt.value
-                        ? "border-gold bg-gold-soft text-gold"
-                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted">Margin</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: "none", label: "None" },
-                    { value: "small", label: "Small" },
-                    { value: "medium", label: "Medium" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setMargin(opt.value)}
-                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
-                      margin === opt.value
-                        ? "border-gold bg-gold-soft text-gold"
-                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
           <button
             type="button"
-            onClick={handleGenerate}
-            disabled={processing}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright disabled:opacity-60"
+            onClick={() => void handleGenerate()}
+            disabled={showStage}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-60"
           >
-            {processing ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Building PDF in memory...
-              </>
-            ) : (
-              <>
-                <FilePlus2 className="h-4 w-4" />
-                Create PDF ({queuedImages.length}{" "}
-                {queuedImages.length === 1 ? "page" : "pages"})
-              </>
-            )}
+            <FilePlus2 className="h-4 w-4" />
+            Create PDF ({queuedImages.length}{" "}
+            {queuedImages.length === 1 ? "page" : "pages"})
           </button>
 
-          {output && (
-            <div className="space-y-4 rounded-xl border border-gold/35 bg-surface-elevated p-5">
-              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-foreground">
-                    Ready: <span className="font-mono">{output.filename}</span>
-                  </p>
-                  <p className="font-mono text-xs text-muted">
-                    {output.meta.pageCount}{" "}
-                    {output.meta.pageCount === 1 ? "page" : "pages"} ·{" "}
-                    {formatBytes(output.blob.size)}
-                  </p>
-                </div>
+          {showStage && (
+            <ProcessingStage
+              ready={conversionReady}
+              onComplete={handleStageComplete}
+            />
+          )}
 
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright"
-                >
-                  <Download className="h-4 w-4" />
-                  Download &amp; Purge Memory
-                </button>
+          {!showStage && output && (
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-accent/35 bg-surface-elevated p-5 sm:flex-row sm:items-center">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">
+                  Ready: <span className="font-mono">{output.filename}</span>
+                </p>
+                <p className="font-mono text-xs text-muted">
+                  {output.meta.pageCount}{" "}
+                  {output.meta.pageCount === 1 ? "page" : "pages"} ·{" "}
+                  {formatBytes(output.blob.size)}
+                </p>
               </div>
 
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
+              >
+                <Download className="h-4 w-4" />
+                Download &amp; Purge Memory
+              </button>
+            </div>
+          )}
+
+          <CollapsibleSection title="Layout & verification">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-muted">Page size</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: "a4", label: "A4" },
+                      { value: "letter", label: "Letter" },
+                      { value: "fit", label: "Fit" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setPageSize(opt.value)}
+                      className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                        pageSize === opt.value
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-border-subtle bg-surface text-muted hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-muted">Orientation</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: "auto", label: "Auto" },
+                      { value: "portrait", label: "Portrait" },
+                      { value: "landscape", label: "Landscape" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={pageSize === "fit"}
+                      onClick={() => setOrientation(opt.value)}
+                      className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                        orientation === opt.value
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-border-subtle bg-surface text-muted hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-muted">Margin</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: "none", label: "None" },
+                      { value: "small", label: "Small" },
+                      { value: "medium", label: "Medium" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setMargin(opt.value)}
+                      className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                        margin === opt.value
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-border-subtle bg-surface text-muted hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {output && (
               <ChecksumPreview
                 label="Output SHA-256 checksum"
                 hash={output.sha256}
               />
-            </div>
-          )}
+            )}
+          </CollapsibleSection>
         </div>
       )}
     </div>

@@ -18,20 +18,20 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "VaultZero — Privacy-First, Zero-Storage File Converter",
   description:
-    "Convert images and merge or split PDFs strictly inside browser memory. No login, no uploads, no storage, SHA-256 verified.",
+    "Convert images, PDFs, JSON, and QR codes strictly inside browser memory. No login, no uploads, no storage, SHA-256 verified.",
 };
 
 const themeInitScript = `
 (function () {
   try {
     var stored = localStorage.getItem('vault-zero-theme');
-    if (stored === 'light') {
-      document.documentElement.classList.remove('dark');
-    } else {
+    if (stored === 'dark') {
       document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
     }
   } catch (e) {
-    document.documentElement.classList.add('dark');
+    document.documentElement.classList.remove('dark');
   }
 })();
 `;
@@ -44,7 +44,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <head>
@@ -53,7 +53,7 @@ export default function RootLayout({
       <body className="flex min-h-full flex-col bg-background text-foreground">
         <ThemeProvider>
           <Header />
-          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6">
+          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6">
             {children}
           </main>
           <Footer />

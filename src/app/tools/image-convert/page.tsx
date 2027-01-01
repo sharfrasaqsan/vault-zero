@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { zipSync } from "fflate";
 import {
@@ -11,7 +11,6 @@ import {
   Download,
   FileImage,
   Link2,
-  Loader2,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -20,6 +19,9 @@ import { EphemeralBadge } from "@/components/EphemeralBadge";
 import { FileDropzone } from "@/components/FileDropzone";
 import { ChecksumPreview } from "@/components/ChecksumPreview";
 import { PurgedBanner } from "@/components/PurgedBanner";
+import { ProcessingStage } from "@/components/ProcessingStage";
+import { CollapsibleSection } from "@/components/CollapsibleSection";
+import { ImageCompareView } from "@/components/ImageCompareView";
 import {
   ERROR_MESSAGES,
   IMAGE_FORMAT_OPTIONS,
@@ -51,6 +53,8 @@ interface ImageOutputMeta {
   downscaled: boolean;
   croppedToSquare: boolean;
   appliedQuality: number;
+  appliedTargetKB: number | null;
+  outputFormatLabel: string;
   targetMet: boolean;
   downscaledCount?: number;
 }
@@ -154,6 +158,9 @@ function ImageConvertContent() {
   const [sourceHash, setSourceHash] = useState<string>("");
   const [hashing, setHashing] = useState(false);
 
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
   const [targetMime, setTargetMime] = useState<SupportedImageMime>(
     initialSettings.targetMime
   );
@@ -169,7 +176,8 @@ function ImageConvertContent() {
   );
   const [presetLinkCopied, setPresetLinkCopied] = useState(false);
 
-  const [converting, setConverting] = useState(false);
+  const [showStage, setShowStage] = useState(false);
+  const [conversionReady, setConversionReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rejectedFiles, setRejectedFiles] = useState<RejectedBatchFile[]>([]);
 
@@ -183,22 +191,50 @@ function ImageConvertContent() {
     setPurgedFilename,
   } = useEphemeralOutput<ImageOutputMeta>();
 
+  const revokePreview = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setPreviewUrl(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
+  }, []);
+
   const clearMemory = () => {
-    clearOutput("");
+    revokePreview();
     setSourceFiles([]);
     setSourceMime("");
     setSourceHash("");
+    setTargetSizeKB("");
+    setSquareCrop(false);
+    setActivePresetId(null);
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
     setRejectedFiles([]);
+    clearOutput("");
   };
 
   const switchMode = (nextMode: ConvertMode) => {
     if (nextMode === mode) return;
+    revokePreview();
     clearOutput();
     setMode(nextMode);
     setSourceFiles([]);
     setSourceMime("");
     setSourceHash("");
+    setTargetSizeKB("");
+    setSquareCrop(false);
+    setActivePresetId(null);
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
     setRejectedFiles([]);
     setPurgedFilename(null);
@@ -235,13 +271,15 @@ function ImageConvertContent() {
       setPresetLinkCopied(true);
       window.setTimeout(() => setPresetLinkCopied(false), 1800);
     } catch {
-      // Clipboard may be unavailable in restricted contexts
+      // Clipboard unavailable
     }
   };
 
   const handleFilesSelected = async (files: File[]) => {
     clearOutput();
     setPurgedFilename(null);
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
     setRejectedFiles([]);
 
@@ -249,6 +287,7 @@ function ImageConvertContent() {
       const file = files[0];
       if (!file) return;
 
+      revokePreview();
       const validation = await validateImageFile(file);
       if (!validation.valid || !validation.detectedMime) {
         setSourceFiles([]);
@@ -256,6 +295,10 @@ function ImageConvertContent() {
         setError(validation.error ?? ERROR_MESSAGES.magicBytesMismatch);
         return;
       }
+
+      const nextPreview = URL.createObjectURL(file);
+      previewUrlRef.current = nextPreview;
+      setPreviewUrl(nextPreview);
 
       setSourceFiles([file]);
       setSourceMime(validation.detectedMime);
@@ -271,7 +314,6 @@ function ImageConvertContent() {
       return;
     }
 
-    // Batch mode validation
     const accepted: File[] = [];
     const rejected: RejectedBatchFile[] = [];
 
@@ -287,12 +329,8 @@ function ImageConvertContent() {
       accepted.push(file);
     }
 
-    if (rejected.length > 0) {
-      setRejectedFiles(rejected);
-    }
-    if (accepted.length > 0) {
-      setSourceFiles((prev) => [...prev, ...accepted]);
-    }
+    if (rejected.length > 0) setRejectedFiles(rejected);
+    if (accepted.length > 0) setSourceFiles((prev) => [...prev, ...accepted]);
   };
 
   const removeBatchFile = (index: number) => {
@@ -300,12 +338,17 @@ function ImageConvertContent() {
     setSourceFiles((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const handleStageComplete = useCallback(() => {
+    setShowStage(false);
+  }, []);
+
   const handleConvert = async () => {
     if (sourceFiles.length === 0) return;
 
     clearOutput();
     setError(null);
-    setConverting(true);
+    setConversionReady(false);
+    setShowStage(true);
 
     try {
       const parsedTargetKB = Number(targetSizeKB);
@@ -344,9 +387,12 @@ function ImageConvertContent() {
             downscaled: result.downscaled,
             croppedToSquare: result.croppedToSquare,
             appliedQuality: result.appliedQuality,
+            appliedTargetKB: normalizedTargetKB,
+            outputFormatLabel: selectedOption.label.toUpperCase(),
             targetMet: result.targetMet,
           },
         });
+        setConversionReady(true);
 
         void reportAnonymousEvent({
           tool: "image-convert",
@@ -355,7 +401,6 @@ function ImageConvertContent() {
         return;
       }
 
-      // Batch mode -> in-memory ZIP using fflate
       const zipEntries: Record<string, Uint8Array> = {};
       const usedNames = new Map<string, number>();
       let downscaledCount = 0;
@@ -406,82 +451,102 @@ function ImageConvertContent() {
           downscaledCount,
           croppedToSquare: squareCrop,
           appliedQuality: quality,
+          appliedTargetKB: normalizedTargetKB,
+          outputFormatLabel: selectedOption.label.toUpperCase(),
           targetMet: allTargetsMet,
         },
       });
+      setConversionReady(true);
 
       void reportAnonymousEvent({
         tool: "image-convert",
         outputFormat: `zip:${selectedOption.ext}`,
       });
     } catch {
+      setShowStage(false);
+      setConversionReady(false);
+      setPurgedFilename(null);
       setError(ERROR_MESSAGES.decodeError);
-    } finally {
-      setConverting(false);
     }
   };
 
   const handleDownload = () => {
     downloadAndPurge(() => {
+      revokePreview();
       setSourceFiles([]);
       setSourceMime("");
       setSourceHash("");
+      setShowStage(false);
+      setConversionReady(false);
       setError(null);
       setRejectedFiles([]);
     });
   };
 
   const singleFile = mode === "single" ? sourceFiles[0] : null;
+  const savingsBytes =
+    singleFile && output && !output.meta.isBatch
+      ? singleFile.size - output.blob.size
+      : 0;
   const savingsPct =
     singleFile && output && !output.meta.isBatch
-      ? Math.round(((singleFile.size - output.blob.size) / singleFile.size) * 100)
+      ? Math.round((savingsBytes / singleFile.size) * 100)
       : 0;
+  const savingsText =
+    savingsPct > 0
+      ? `${savingsPct}% smaller · Saved ${formatBytes(savingsBytes)}`
+      : savingsPct < 0
+        ? `${Math.abs(savingsPct)}% larger`
+        : "Same size";
+
+  const FORMAT_HINTS: Record<SupportedImageMime, string> = {
+    "image/webp": "Smallest size",
+    "image/jpeg": "Best for forms",
+    "image/png": "Crisp & clear",
+  };
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-3">
-        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-          Image Converter &amp; Compressor
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          Image Converter
         </h1>
         <p className="text-sm text-muted">
-          Convert between PNG, JPEG, and WebP with optional quality, target-KB
-          compression, 1:1 center crop, and batch ZIP export via HTML5 Canvas.
-          Max {MAX_FILE_SIZE_MB} MB per file · Auto-capped at{" "}
-          {DEFAULT_MAX_DIMENSION}px edge to protect mobile RAM.
+          Drop an image, pick a format, and convert locally in seconds.
         </p>
       </div>
 
       <EphemeralBadge />
 
-      {/* Mode Switch */}
-      <div className="inline-flex flex-wrap rounded-xl border border-border-subtle bg-surface p-1">
+      {/* Single / Batch Toggle */}
+      <div className="inline-flex rounded-xl border border-border-subtle bg-surface p-1">
         <button
           type="button"
           onClick={() => switchMode("single")}
-          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-medium transition-colors ${
             mode === "single"
-              ? "bg-gold-soft text-gold"
+              ? "bg-accent-soft text-accent"
               : "text-muted hover:text-foreground"
           }`}
         >
-          <FileImage className="h-4 w-4" />
+          <FileImage className="h-3.5 w-3.5" />
           Single File
         </button>
         <button
           type="button"
           onClick={() => switchMode("batch")}
-          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+          className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-medium transition-colors ${
             mode === "batch"
-              ? "bg-gold-soft text-gold"
+              ? "bg-accent-soft text-accent"
               : "text-muted hover:text-foreground"
           }`}
         >
-          <Archive className="h-4 w-4" />
+          <Archive className="h-3.5 w-3.5" />
           Batch → ZIP
         </button>
       </div>
 
-      {purgedFilename !== null && (
+      {purgedFilename !== null && !error && (
         <PurgedBanner
           filename={purgedFilename || undefined}
           onDismiss={dismissPurged}
@@ -497,59 +562,52 @@ function ImageConvertContent() {
               ? "Drop multiple images to convert into a ZIP"
               : "Drop an image here or click to select"
           }
-          subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per file · Validated via magic bytes`}
+          subtitle={`PNG, JPEG, or WebP · Max ${MAX_FILE_SIZE_MB} MB per file`}
           error={error}
           onFilesSelected={handleFilesSelected}
         />
       ) : (
-        <div className="space-y-6 rounded-2xl border border-border-subtle bg-surface p-6">
+        <div className="space-y-5 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
           {/* Source Summary */}
-          <div className="flex flex-col justify-between gap-4 border-b border-border-subtle pb-5 sm:flex-row sm:items-center">
-            {mode === "single" && singleFile ? (
-              <div className="min-w-0 space-y-1">
+          <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-4">
+            <div className="flex min-w-0 items-center gap-3">
+              {mode === "single" && previewUrl && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={previewUrl}
+                  alt={singleFile?.name ?? "Selected image"}
+                  className="h-12 w-12 shrink-0 rounded-lg border border-border-subtle object-cover"
+                />
+              )}
+              <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-foreground">
-                  {singleFile.name}
+                  {mode === "single" && singleFile
+                    ? singleFile.name
+                    : `${sourceFiles.length} image${sourceFiles.length === 1 ? "" : "s"} queued`}
                 </p>
                 <p className="font-mono text-xs text-muted">
-                  {sourceMime.toUpperCase()} · {formatBytes(singleFile.size)}
+                  {mode === "single" && singleFile
+                    ? `${sourceMime.replace("image/", "").toUpperCase()} · ${formatBytes(singleFile.size)}`
+                    : formatBytes(
+                        sourceFiles.reduce((sum, f) => sum + f.size, 0)
+                      )}
                 </p>
               </div>
-            ) : (
-              <div className="min-w-0 space-y-1">
-                <p className="text-sm font-semibold text-foreground">
-                  {sourceFiles.length} image{sourceFiles.length === 1 ? "" : "s"}{" "}
-                  queued for ZIP conversion
-                </p>
-                <p className="font-mono text-xs text-muted">
-                  Total input:{" "}
-                  {formatBytes(
-                    sourceFiles.reduce((sum, f) => sum + f.size, 0)
-                  )}
-                </p>
-              </div>
-            )}
-
+            </div>
             <button
               type="button"
               onClick={clearMemory}
-              className="inline-flex cursor-pointer items-center gap-1.5 self-start rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger sm:self-auto"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear from memory
+              Clear
             </button>
           </div>
 
-          {mode === "single" && (
-            <ChecksumPreview
-              label="Source SHA-256 checksum (before conversion)"
-              hash={sourceHash}
-              loading={hashing}
-            />
-          )}
-
+          {/* Batch Queue */}
           {mode === "batch" && (
             <div className="space-y-3">
-              <ul className="max-h-48 space-y-1.5 overflow-auto pr-1">
+              <ul className="max-h-40 space-y-1.5 overflow-auto pr-1">
                 {sourceFiles.map((file, idx) => (
                   <li
                     key={`${file.name}-${idx}`}
@@ -577,7 +635,7 @@ function ImageConvertContent() {
               <FileDropzone
                 accept="image/png,image/jpeg,image/webp"
                 multiple
-                title="Add more images to this batch"
+                title="Add more images"
                 subtitle="Valid images append to the queue above"
                 error={error}
                 onFilesSelected={handleFilesSelected}
@@ -585,92 +643,35 @@ function ImageConvertContent() {
             </div>
           )}
 
-          {/* Rejected Batch Files */}
           {rejectedFiles.length > 0 && (
             <div
               role="alert"
-              className="space-y-2 rounded-xl border border-danger/35 bg-danger-soft p-4"
+              className="space-y-2 rounded-xl border border-danger/35 bg-danger-soft p-3.5"
             >
-              <p className="flex items-center gap-2 text-sm font-semibold text-danger">
+              <p className="flex items-center gap-2 text-xs font-semibold text-danger">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 {rejectedFiles.length} file
                 {rejectedFiles.length === 1 ? "" : "s"} rejected
               </p>
-              <ul className="space-y-1.5 text-xs">
+              <ul className="space-y-1 text-xs">
                 {rejectedFiles.map((item, idx) => (
-                  <li
-                    key={`${item.filename}-${idx}`}
-                    className="rounded-lg border border-danger/20 bg-surface/60 p-2"
-                  >
-                    <p className="font-mono font-medium text-foreground">
-                      {item.filename}
-                    </p>
-                    <p className="text-danger">{item.reason}</p>
+                  <li key={`${item.filename}-${idx}`}>
+                    <span className="font-mono font-medium text-foreground">
+                      {item.filename}:
+                    </span>{" "}
+                    <span className="text-danger">{item.reason}</span>
                   </li>
                 ))}
               </ul>
             </div>
           )}
 
-          {/* Quick Presets + Shareable Link */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
-                <Sparkles className="h-3.5 w-3.5 text-gold" />
-                Target-constraint presets
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleCopyPresetLink()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:border-gold/50 hover:text-gold"
-              >
-                {presetLinkCopied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-success" />
-                    Preset link copied
-                  </>
-                ) : (
-                  <>
-                    <Link2 className="h-3.5 w-3.5" />
-                    Copy preset link
-                  </>
-                )}
-              </button>
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-3">
-              {IMAGE_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyPreset(preset)}
-                  className={`cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                    activePresetId === preset.id
-                      ? "border-gold bg-gold-soft"
-                      : "border-border-subtle bg-surface-elevated hover:border-gold/40"
-                  }`}
-                >
-                  <p
-                    className={`text-xs font-semibold ${
-                      activePresetId === preset.id
-                        ? "text-gold"
-                        : "text-foreground"
-                    }`}
-                  >
-                    {preset.label}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-muted">{preset.detail}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Manual Conversion Controls */}
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Primary Simple Controls: Friendly Format Cards + Convert */}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="space-y-2">
-              <label className="block text-xs font-medium text-muted">
-                Output format
-              </label>
+              <span className="block text-xs font-semibold text-muted">
+                Choose new format
+              </span>
               <div className="grid grid-cols-3 gap-2">
                 {IMAGE_FORMAT_OPTIONS.map((opt) => (
                   <button
@@ -680,88 +681,47 @@ function ImageConvertContent() {
                       setActivePresetId(null);
                       setTargetMime(opt.mime);
                     }}
-                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                    className={`cursor-pointer rounded-xl border px-3.5 py-2 text-left transition-colors ${
                       targetMime === opt.mime
-                        ? "border-gold bg-gold-soft text-gold"
-                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
+                        ? "border-accent bg-accent-soft"
+                        : "border-border-subtle bg-surface-elevated hover:border-accent/40"
                     }`}
                   >
-                    {opt.label}
+                    <p
+                      className={`text-xs font-bold ${
+                        targetMime === opt.mime
+                          ? "text-accent"
+                          : "text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </p>
+                    <p className="text-[10px] text-muted">
+                      {FORMAT_HINTS[opt.mime]}
+                    </p>
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label htmlFor="quality-range" className="font-medium text-muted">
-                  Quality
-                </label>
-                <span className="font-mono text-foreground">
-                  {selectedOption.supportsLossyQuality
-                    ? `${Math.round(quality * 100)}%`
-                    : "Lossless"}
-                </span>
-              </div>
-              <input
-                id="quality-range"
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.05}
-                value={quality}
-                disabled={!selectedOption.supportsLossyQuality}
-                onChange={(e) => {
-                  setActivePresetId(null);
-                  setQuality(Number(e.target.value));
-                }}
-                className="w-full accent-[#D4AF37] disabled:opacity-40"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label
-                htmlFor="target-kb"
-                className="block text-xs font-medium text-muted"
-              >
-                Target max size (KB)
-              </label>
-              <input
-                id="target-kb"
-                type="number"
-                min={10}
-                step={10}
-                placeholder="Optional, e.g. 500"
-                value={targetSizeKB}
-                disabled={!selectedOption.supportsLossyQuality}
-                onChange={(e) => {
-                  setActivePresetId(null);
-                  setTargetSizeKB(e.target.value);
-                }}
-                className="w-full rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/60 focus:border-gold focus:outline-none disabled:opacity-40"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <span className="block text-xs font-medium text-muted">
-                Passport / ID crop
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setActivePresetId(null);
-                  setSquareCrop((prev) => !prev);
-                }}
-                className={`inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                  squareCrop
-                    ? "border-gold bg-gold-soft text-gold"
-                    : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
-                }`}
-              >
-                <Crop className="h-3.5 w-3.5" />
-                {squareCrop ? "1:1 Square Crop: ON" : "1:1 Square Crop: OFF"}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleConvert()}
+              disabled={showStage}
+              className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm transition-colors hover:bg-accent-hover disabled:opacity-60"
+            >
+              {mode === "batch" ? (
+                <>
+                  <Archive className="h-4 w-4" />
+                  Convert to ZIP
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  Convert Now
+                </>
+              )}
+            </button>
           </div>
 
           {error && mode === "single" && (
@@ -773,98 +733,223 @@ function ImageConvertContent() {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleConvert}
-              disabled={converting}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright disabled:opacity-60"
-            >
-              {converting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {mode === "batch"
-                    ? "Converting & zipping in memory..."
-                    : "Converting in memory..."}
-                </>
-              ) : mode === "batch" ? (
-                <>
-                  <Archive className="h-4 w-4" />
-                  Convert {sourceFiles.length} to {selectedOption.label} ZIP
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="h-4 w-4" />
-                  Convert to {selectedOption.label}
-                </>
-              )}
-            </button>
-          </div>
+          {/* Staged Live Preview during Conversion */}
+          {showStage && (
+            <ProcessingStage
+              ready={conversionReady}
+              previewUrl={mode === "single" ? previewUrl : null}
+              previewAlt={singleFile?.name ?? "Image preview"}
+              onComplete={handleStageComplete}
+            />
+          )}
 
-          {/* Output Result */}
-          {output && (
-            <div className="space-y-4 rounded-xl border border-gold/35 bg-surface-elevated p-5">
-              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          {/* Result Card + Prominent Before/After Comparison */}
+          {!showStage && output && (
+            <div className="space-y-4">
+              <div className="flex flex-col justify-between gap-4 rounded-xl border-2 border-accent/50 bg-accent-soft p-4 sm:flex-row sm:items-center sm:p-5">
                 <div className="space-y-1">
-                  <p className="text-sm font-semibold text-foreground">
-                    Ready: <span className="font-mono">{output.filename}</span>
+                  <p className="text-sm font-bold text-foreground">
+                    Your file is ready!{" "}
+                    <span className="font-mono text-xs font-medium text-muted">
+                      ({output.filename})
+                    </span>
                   </p>
                   {output.meta.isBatch ? (
                     <p className="font-mono text-xs text-muted">
-                      {output.meta.fileCount} images bundled via fflate ·{" "}
+                      {output.meta.fileCount} images ·{" "}
                       {formatBytes(output.blob.size)}
                     </p>
                   ) : (
-                    <p className="font-mono text-xs text-muted">
-                      {output.meta.width}×{output.meta.height}px ·{" "}
-                      {formatBytes(output.blob.size)}{" "}
-                      {savingsPct > 0
-                        ? `(${savingsPct}% smaller)`
-                        : savingsPct < 0
-                          ? `(${Math.abs(savingsPct)}% larger)`
-                          : "(same size)"}
-                      {selectedOption.supportsLossyQuality
-                        ? ` · q=${Math.round(output.meta.appliedQuality * 100)}%`
-                        : ""}
-                    </p>
-                  )}
-                  {!output.meta.isBatch && output.meta.croppedToSquare && (
                     <p className="text-xs text-muted">
-                      Center-cropped to 1:1 from {output.meta.originalWidth}×
-                      {output.meta.originalHeight}px.
+                      {singleFile ? `${formatBytes(singleFile.size)} → ` : ""}
+                      <strong className="font-semibold text-foreground">
+                        {formatBytes(output.blob.size)}
+                      </strong>{" "}
+                      · {output.meta.width}×{output.meta.height}px
                     </p>
                   )}
                   {output.meta.downscaled && (
-                    <p className="text-xs text-gold">
-                      {output.meta.isBatch
-                        ? `${output.meta.downscaledCount} image(s) safely downscaled within ${DEFAULT_MAX_DIMENSION}px max edge.`
-                        : `Safely downscaled to fit within ${DEFAULT_MAX_DIMENSION}px max edge to prevent browser/mobile memory crashes.`}
+                    <p className="text-xs text-warning">
+                      Resized smoothly to fit within {DEFAULT_MAX_DIMENSION}px.
                     </p>
                   )}
-                  {targetSizeKB && !output.meta.targetMet && (
-                    <p className="text-xs text-gold">
-                      One or more outputs could not reach ≤ {targetSizeKB} KB at
-                      minimum quality without further resizing.
-                    </p>
-                  )}
+                  {output.meta.appliedTargetKB !== null &&
+                    !output.meta.targetMet && (
+                      <p className="text-xs text-warning">
+                        Could not fit ≤ {output.meta.appliedTargetKB} KB at
+                        minimum quality without resizing.
+                      </p>
+                    )}
                 </div>
 
                 <button
                   type="button"
                   onClick={handleDownload}
-                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright"
+                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-6 py-3 text-sm font-semibold text-accent-fg shadow-sm transition-colors hover:bg-accent-hover"
                 >
                   <Download className="h-4 w-4" />
-                  Download &amp; Purge Memory
+                  Download &amp; Clear
                 </button>
               </div>
 
+              {mode === "single" &&
+                previewUrl &&
+                singleFile &&
+                !output.meta.isBatch && (
+                  <ImageCompareView
+                    beforeUrl={previewUrl}
+                    afterUrl={output.url}
+                    beforeLabel={`${sourceMime.replace("image/", "").toUpperCase()} · ${formatBytes(singleFile.size)}`}
+                    afterLabel={`${output.meta.outputFormatLabel} · ${formatBytes(output.blob.size)}`}
+                    savingsText={savingsText}
+                  />
+                )}
+            </div>
+          )}
+
+          {/* Collapsed Advanced Options & SHA-256 Verification */}
+          <CollapsibleSection title="Advanced options & verification">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted">
+                  <Sparkles className="h-3.5 w-3.5 text-accent" />
+                  Presets
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPresetLink()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:border-accent/50 hover:text-accent"
+                >
+                  {presetLinkCopied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-success" />
+                      Preset link copied
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3.5 w-3.5" />
+                      Copy preset link
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {IMAGE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyPreset(preset)}
+                    className={`cursor-pointer rounded-xl border px-3 py-2 text-left transition-colors ${
+                      activePresetId === preset.id
+                        ? "border-accent bg-accent-soft"
+                        : "border-border-subtle bg-surface hover:border-accent/40"
+                    }`}
+                  >
+                    <p
+                      className={`text-xs font-semibold ${
+                        activePresetId === preset.id
+                          ? "text-accent"
+                          : "text-foreground"
+                      }`}
+                    >
+                      {preset.label}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted">
+                      {preset.detail}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="quality-range" className="font-medium text-muted">
+                    Quality
+                  </label>
+                  <span className="font-mono text-foreground">
+                    {selectedOption.supportsLossyQuality
+                      ? `${Math.round(quality * 100)}%`
+                      : "Lossless"}
+                  </span>
+                </div>
+                <input
+                  id="quality-range"
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={quality}
+                  disabled={!selectedOption.supportsLossyQuality}
+                  onChange={(e) => {
+                    setActivePresetId(null);
+                    setQuality(Number(e.target.value));
+                  }}
+                  className="w-full accent-accent disabled:opacity-40"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="target-kb"
+                  className="block text-xs font-medium text-muted"
+                >
+                  Target max size (KB)
+                </label>
+                <input
+                  id="target-kb"
+                  type="number"
+                  min={10}
+                  step={10}
+                  placeholder="Optional, e.g. 500"
+                  value={targetSizeKB}
+                  disabled={!selectedOption.supportsLossyQuality}
+                  onChange={(e) => {
+                    setActivePresetId(null);
+                    setTargetSizeKB(e.target.value);
+                  }}
+                  className="w-full rounded-lg border border-border-subtle bg-surface px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none disabled:opacity-40"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-muted">
+                  Square crop
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePresetId(null);
+                    setSquareCrop((prev) => !prev);
+                  }}
+                  className={`inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                    squareCrop
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-border-subtle bg-surface text-muted hover:text-foreground"
+                  }`}
+                >
+                  <Crop className="h-3.5 w-3.5" />
+                  {squareCrop ? "1:1 Crop: ON" : "1:1 Crop: OFF"}
+                </button>
+              </div>
+            </div>
+
+            {mode === "single" && sourceHash && (
+              <ChecksumPreview
+                label="Source SHA-256 checksum"
+                hash={sourceHash}
+                loading={hashing}
+              />
+            )}
+
+            {output && (
               <ChecksumPreview
                 label="Output SHA-256 checksum"
                 hash={output.sha256}
               />
-            </div>
-          )}
+            )}
+          </CollapsibleSection>
         </div>
       )}
     </div>

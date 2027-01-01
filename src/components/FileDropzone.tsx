@@ -53,13 +53,13 @@ export function FileDropzone({
           setDragging(false);
           handleFiles(e.dataTransfer.files);
         }}
-        className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors focus:outline-none focus:ring-2 focus:ring-gold/50 ${
+        className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors focus:outline-none focus:ring-2 focus:ring-accent/50 ${
           dragging
-            ? "border-gold bg-gold-soft"
-            : "border-border-subtle bg-surface hover:border-gold/50 hover:bg-surface-elevated"
+            ? "border-accent bg-accent-soft"
+            : "border-border-subtle bg-surface hover:border-accent/50 hover:bg-surface-elevated"
         }`}
       >
-        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-gold/30 bg-gold-soft text-gold">
+        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-accent/30 bg-accent-soft text-accent">
           <UploadCloud className="h-6 w-6" />
         </div>
         <p className="text-sm font-semibold text-foreground">{title}</p>

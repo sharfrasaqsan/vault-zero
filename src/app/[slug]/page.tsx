@@ -77,7 +77,7 @@ export default async function SeoLandingRoute({
       />
 
       <section className="space-y-5">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-gold/40 bg-gold-soft px-3 py-1 text-xs font-medium text-gold">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 text-xs font-medium text-accent">
           {page.badge}
         </span>
 
@@ -91,14 +91,14 @@ export default async function SeoLandingRoute({
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <Link
             href={page.toolHref}
-            className="inline-flex items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright"
+            className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
           >
             {page.ctaLabel}
             <ArrowRight className="h-4 w-4" />
           </Link>
           <Link
             href="/"
-            className="inline-flex items-center gap-2 rounded-xl border border-border-subtle bg-surface px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-gold/50 hover:text-gold"
+            className="inline-flex items-center gap-2 rounded-xl border border-border-subtle bg-surface px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-accent/50 hover:text-accent"
           >
             View All Tools
           </Link>
@@ -114,7 +114,7 @@ export default async function SeoLandingRoute({
         <ul className="mt-4 space-y-2.5 text-sm text-foreground/90">
           {page.highlights.map((item) => (
             <li key={item} className="flex items-start gap-2.5">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-gold" />
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
               <span>{item}</span>
             </li>
           ))}

@@ -7,9 +7,9 @@ interface EphemeralBadgeProps {
 export function EphemeralBadge({ compact = false }: EphemeralBadgeProps) {
   if (compact) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-gold/40 bg-gold-soft px-3 py-1 text-xs font-medium text-gold">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent-soft px-3 py-1 text-xs font-medium text-accent">
         <ShieldCheck className="h-3.5 w-3.5" />
-        Zero-Storage / Ephemeral
+        100% Private · Files stay on your device
       </span>
     );
   }
@@ -17,28 +17,15 @@ export function EphemeralBadge({ compact = false }: EphemeralBadgeProps) {
   return (
     <div
       role="status"
-      aria-label="Zero-Storage Ephemeral guarantee"
-      className="flex flex-col gap-2 rounded-xl border border-gold/35 bg-gold-soft p-4 sm:flex-row sm:items-start sm:gap-3"
+      aria-label="Privacy guarantee"
+      className="flex items-center gap-3 rounded-xl border border-accent/25 border-l-4 border-l-accent bg-surface px-4 py-3 text-sm"
     >
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gold/40 bg-surface text-gold">
-        <ShieldCheck className="h-4.5 w-4.5" />
-      </div>
-      <div className="space-y-1 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-gold">
-            Zero-Storage / Ephemeral
-          </span>
-          <span className="rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[11px] text-muted">
-            LOCAL MEMORY ONLY
-          </span>
-        </div>
-        <p className="leading-relaxed text-foreground/90">
-          Your files are processed strictly inside browser memory (or streamed
-          without disk persistence). They are{" "}
-          <strong className="font-semibold">never uploaded</strong>, never
-          saved to cloud storage or any database, and require no login.
-        </p>
-      </div>
+      <ShieldCheck className="h-5 w-5 shrink-0 text-accent" />
+      <p className="text-xs leading-relaxed text-muted sm:text-sm">
+        <strong className="font-semibold text-foreground">100% private.</strong>{" "}
+        Your files are never uploaded or saved anywhere — everything runs right
+        inside your browser and clears when you download.
+      </p>
     </div>
   );
 }

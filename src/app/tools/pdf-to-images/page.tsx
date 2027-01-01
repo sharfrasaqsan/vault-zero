@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Download, FileOutput, Loader2, Trash2 } from "lucide-react";
 import { EphemeralBadge } from "@/components/EphemeralBadge";
 import { FileDropzone } from "@/components/FileDropzone";
 import { ChecksumPreview } from "@/components/ChecksumPreview";
 import { PurgedBanner } from "@/components/PurgedBanner";
+import { CollapsibleSection } from "@/components/CollapsibleSection";
+import { ProcessingStage } from "@/components/ProcessingStage";
 import {
   ERROR_MESSAGES,
   IMAGE_FORMAT_OPTIONS,
@@ -47,7 +49,8 @@ export default function PdfToImagesPage() {
   const [quality, setQuality] = useState<number>(0.85);
   const [pageRange, setPageRange] = useState<string>("");
 
-  const [rendering, setRendering] = useState(false);
+  const [showStage, setShowStage] = useState(false);
+  const [conversionReady, setConversionReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const {
@@ -61,12 +64,14 @@ export default function PdfToImagesPage() {
   } = useEphemeralOutput<PdfRenderMeta>();
 
   const clearMemory = () => {
-    clearOutput("");
     setSourceFile(null);
     setTotalPages(0);
     setSourceHash("");
     setPageRange("");
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
+    clearOutput("");
   };
 
   const handleFilesSelected = async (files: File[]) => {
@@ -75,6 +80,8 @@ export default function PdfToImagesPage() {
 
     clearOutput();
     setPurgedFilename(null);
+    setShowStage(false);
+    setConversionReady(false);
     setError(null);
 
     const validation = await validatePdfFile(file);
@@ -114,6 +121,10 @@ export default function PdfToImagesPage() {
     IMAGE_FORMAT_OPTIONS.find((opt) => opt.mime === targetMime) ??
     IMAGE_FORMAT_OPTIONS[2];
 
+  const handleStageComplete = useCallback(() => {
+    setShowStage(false);
+  }, []);
+
   const handleRender = async () => {
     if (!sourceFile) return;
 
@@ -129,15 +140,14 @@ export default function PdfToImagesPage() {
         setError(ERROR_MESSAGES.pdfRangeInvalid(totalPages));
         return;
       }
-      if (parsed.length > MAX_RENDER_PAGES) {
-        cappedWarning = true;
-      }
+      if (parsed.length > MAX_RENDER_PAGES) cappedWarning = true;
       indices = parsed;
     } else if (totalPages > MAX_RENDER_PAGES) {
       cappedWarning = true;
     }
 
-    setRendering(true);
+    setConversionReady(false);
+    setShowStage(true);
     try {
       const result = await renderPdfToImagesInMemory(sourceFile, {
         targetMime,
@@ -157,6 +167,7 @@ export default function PdfToImagesPage() {
           cappedWarning,
         },
       });
+      setConversionReady(true);
 
       void reportAnonymousEvent({
         tool: "pdf-to-images",
@@ -165,13 +176,14 @@ export default function PdfToImagesPage() {
           : selectedOption.ext,
       });
     } catch (err) {
+      setShowStage(false);
+      setConversionReady(false);
+      setPurgedFilename(null);
       setError(
         err instanceof EncryptedPdfError
           ? ERROR_MESSAGES.pdfEncrypted
           : ERROR_MESSAGES.pdfInvalid
       );
-    } finally {
-      setRendering(false);
     }
   };
 
@@ -181,26 +193,26 @@ export default function PdfToImagesPage() {
       setTotalPages(0);
       setSourceHash("");
       setPageRange("");
+      setShowStage(false);
+      setConversionReady(false);
       setError(null);
     });
   };
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-3">
-        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-          PDF to Images Converter
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          PDF to Images
         </h1>
         <p className="text-sm text-muted">
-          Render PDF pages to PNG, JPEG, or WebP strictly inside browser memory
-          using <span className="font-mono text-foreground">pdfjs-dist</span>.
-          Max {MAX_FILE_SIZE_MB} MB · Up to {MAX_RENDER_PAGES} pages per run.
+          Drop a PDF, pick an image format, and render pages locally.
         </p>
       </div>
 
       <EphemeralBadge />
 
-      {purgedFilename !== null && (
+      {purgedFilename !== null && !error && (
         <PurgedBanner
           filename={purgedFilename || undefined}
           onDismiss={dismissPurged}
@@ -212,22 +224,21 @@ export default function PdfToImagesPage() {
           <FileDropzone
             accept="application/pdf"
             title="Drop a PDF file here or click to select"
-            subtitle={`%PDF signature verified · Max ${MAX_FILE_SIZE_MB} MB · Encrypted PDFs rejected safely`}
+            subtitle={`Max ${MAX_FILE_SIZE_MB} MB · Up to ${MAX_RENDER_PAGES} pages per run`}
             error={error}
             onFilesSelected={handleFilesSelected}
           />
           {loading && (
             <div className="flex items-center gap-2 text-sm text-muted">
-              <Loader2 className="h-4 w-4 animate-spin text-gold" />
-              Inspecting PDF &amp; computing SHA-256 in browser memory...
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
+              Opening PDF in browser memory...
             </div>
           )}
         </div>
       ) : (
-        <div className="space-y-6 rounded-2xl border border-border-subtle bg-surface p-6">
-          {/* Source Summary */}
-          <div className="flex flex-col justify-between gap-4 border-b border-border-subtle pb-5 sm:flex-row sm:items-center">
-            <div className="min-w-0 space-y-1">
+        <div className="space-y-5 rounded-2xl border border-border-subtle bg-surface p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-4">
+            <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-foreground">
                 {sourceFile.name}
               </p>
@@ -239,31 +250,25 @@ export default function PdfToImagesPage() {
             <button
               type="button"
               onClick={clearMemory}
-              className="inline-flex cursor-pointer items-center gap-1.5 self-start rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger sm:self-auto"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear from memory
+              Clear
             </button>
           </div>
 
-          <ChecksumPreview
-            label="Source SHA-256 checksum (before rendering)"
-            hash={sourceHash}
-          />
-
-          {/* Controls */}
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted">Output format</p>
-              <div className="grid grid-cols-3 gap-2">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-muted">Format</span>
+              <div className="inline-flex gap-1.5">
                 {IMAGE_FORMAT_OPTIONS.map((opt) => (
                   <button
                     key={opt.mime}
                     type="button"
                     onClick={() => setTargetMime(opt.mime)}
-                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold transition-colors ${
+                    className={`cursor-pointer rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
                       targetMime === opt.mime
-                        ? "border-gold bg-gold-soft text-gold"
+                        ? "border-accent bg-accent-soft text-accent"
                         : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
                     }`}
                   >
@@ -273,69 +278,15 @@ export default function PdfToImagesPage() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted">Render scale</p>
-              <div className="grid grid-cols-3 gap-2">
-                {SCALE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setScale(opt.value)}
-                    className={`cursor-pointer rounded-lg border px-1.5 py-2 text-[11px] font-semibold transition-colors ${
-                      scale === opt.value
-                        ? "border-gold bg-gold-soft text-gold"
-                        : "border-border-subtle bg-surface-elevated text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label
-                  htmlFor="pdf-img-quality"
-                  className="font-medium text-muted"
-                >
-                  Quality
-                </label>
-                <span className="font-mono text-foreground">
-                  {selectedOption.supportsLossyQuality
-                    ? `${Math.round(quality * 100)}%`
-                    : "Lossless"}
-                </span>
-              </div>
-              <input
-                id="pdf-img-quality"
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.05}
-                value={quality}
-                disabled={!selectedOption.supportsLossyQuality}
-                onChange={(e) => setQuality(Number(e.target.value))}
-                className="w-full accent-[#D4AF37] disabled:opacity-40"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label
-                htmlFor="pdf-render-range"
-                className="block text-xs font-medium text-muted"
-              >
-                Page range (optional)
-              </label>
-              <input
-                id="pdf-render-range"
-                type="text"
-                placeholder={`All (1-${Math.min(totalPages, MAX_RENDER_PAGES)})`}
-                value={pageRange}
-                onChange={(e) => setPageRange(e.target.value)}
-                className="w-full rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/60 focus:border-gold focus:outline-none"
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleRender()}
+              disabled={showStage}
+              className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-60"
+            >
+              <FileOutput className="h-4 w-4" />
+              Render
+            </button>
           </div>
 
           {error && (
@@ -347,62 +298,125 @@ export default function PdfToImagesPage() {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleRender}
-            disabled={rendering}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright disabled:opacity-60"
-          >
-            {rendering ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Rendering pages in memory...
-              </>
-            ) : (
-              <>
-                <FileOutput className="h-4 w-4" />
-                Render to {selectedOption.label}
-              </>
-            )}
-          </button>
+          {showStage && (
+            <ProcessingStage
+              ready={conversionReady}
+              onComplete={handleStageComplete}
+            />
+          )}
 
-          {output && (
-            <div className="space-y-4 rounded-xl border border-gold/35 bg-surface-elevated p-5">
-              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-foreground">
-                    Ready: <span className="font-mono">{output.filename}</span>
+          {!showStage && output && (
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-accent/35 bg-surface-elevated p-5 sm:flex-row sm:items-center">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">
+                  Ready: <span className="font-mono">{output.filename}</span>
+                </p>
+                <p className="font-mono text-xs text-muted">
+                  {output.meta.pageCount}{" "}
+                  {output.meta.pageCount === 1 ? "page" : "pages"}
+                  {output.meta.isZip ? " (ZIP)" : ""} ·{" "}
+                  {formatBytes(output.blob.size)}
+                </p>
+                {output.meta.cappedWarning && (
+                  <p className="text-xs text-warning">
+                    Capped at the first {MAX_RENDER_PAGES} selected pages to
+                    protect memory.
                   </p>
-                  <p className="font-mono text-xs text-muted">
-                    {output.meta.pageCount}{" "}
-                    {output.meta.pageCount === 1 ? "page" : "pages"} rendered
-                    {output.meta.isZip ? " (bundled via fflate ZIP)" : ""} ·{" "}
-                    {formatBytes(output.blob.size)}
-                  </p>
-                  {output.meta.cappedWarning && (
-                    <p className="text-xs text-gold">
-                      Safely capped at the first {MAX_RENDER_PAGES} selected
-                      pages to protect browser memory.
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gold px-5 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-gold-bright"
-                >
-                  <Download className="h-4 w-4" />
-                  Download &amp; Purge Memory
-                </button>
+                )}
               </div>
 
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
+              >
+                <Download className="h-4 w-4" />
+                Download &amp; Purge Memory
+              </button>
+            </div>
+          )}
+
+          <CollapsibleSection title="Advanced options">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-muted">Render scale</p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SCALE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setScale(opt.value)}
+                      className={`cursor-pointer rounded-lg border px-1.5 py-2 text-[11px] font-semibold transition-colors ${
+                        scale === opt.value
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-border-subtle bg-surface text-muted hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="pdf-img-quality"
+                    className="font-medium text-muted"
+                  >
+                    Quality
+                  </label>
+                  <span className="font-mono text-foreground">
+                    {selectedOption.supportsLossyQuality
+                      ? `${Math.round(quality * 100)}%`
+                      : "Lossless"}
+                  </span>
+                </div>
+                <input
+                  id="pdf-img-quality"
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={quality}
+                  disabled={!selectedOption.supportsLossyQuality}
+                  onChange={(e) => setQuality(Number(e.target.value))}
+                  className="w-full accent-accent disabled:opacity-40"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="pdf-render-range"
+                  className="block text-xs font-medium text-muted"
+                >
+                  Page range (optional)
+                </label>
+                <input
+                  id="pdf-render-range"
+                  type="text"
+                  placeholder={`All (1-${Math.min(totalPages, MAX_RENDER_PAGES)})`}
+                  value={pageRange}
+                  onChange={(e) => setPageRange(e.target.value)}
+                  className="w-full rounded-lg border border-border-subtle bg-surface px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {sourceHash && (
+              <ChecksumPreview
+                label="Source SHA-256 checksum"
+                hash={sourceHash}
+              />
+            )}
+
+            {output && (
               <ChecksumPreview
                 label="Output SHA-256 checksum"
                 hash={output.sha256}
               />
-            </div>
-          )}
+            )}
+          </CollapsibleSection>
         </div>
       )}
     </div>
